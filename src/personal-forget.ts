@@ -242,18 +242,29 @@ export function enforceForgetMarkers(db: Database.Database, owner: string): void
   }
   // #1925: actions never survive their forgotten sources. Text that matches a
   // marker digest is redacted too, since the action row keeps its own copy.
-  // Refs and the dedupe key hold no content and are retained.
+  // Refs and the dedupe key hold no content and are retained. Only a missing
+  // pre-migration table is tolerated; redaction write failures propagate so a
+  // forget can never commit with forgotten content still readable.
+  let actions: Array<{
+    id: string; state: string; text: string; condition: string | null;
+    rationale: string | null; eligible_reason: string | null;
+  }> = [];
   try {
-    const actions = db.prepare(
+    actions = db.prepare(
       "SELECT id, state, text, condition, rationale, eligible_reason FROM memory_actions WHERE user_id = ?",
-    ).all(owner) as Array<{
-      id: string; state: string; text: string; condition: string | null;
-      rationale: string | null; eligible_reason: string | null;
-    }>;
-    if (actions.length > 0) {
-      const actionRefs = db.prepare(
-        "SELECT action_id, ref_kind, ref_id FROM memory_action_refs WHERE user_id = ?",
-      ).all(owner) as Array<{ action_id: string; ref_kind: string; ref_id: number }>;
+    ).all(owner) as typeof actions;
+  } catch (err) {
+    if (!(err instanceof Error && err.message.includes("no such table"))) throw err;
+  }
+  if (actions.length > 0) {
+      let actionRefs: Array<{ action_id: string; ref_kind: string; ref_id: number }> = [];
+      try {
+        actionRefs = db.prepare(
+          "SELECT action_id, ref_kind, ref_id FROM memory_action_refs WHERE user_id = ?",
+        ).all(owner) as typeof actionRefs;
+      } catch (err) {
+        if (!(err instanceof Error && err.message.includes("no such table"))) throw err;
+      }
       const refsByAction = new Map<string, Array<{ ref_kind: string; ref_id: number }>>();
       for (const ref of actionRefs) {
         const list = refsByAction.get(ref.action_id) ?? [];
@@ -291,7 +302,6 @@ export function enforceForgetMarkers(db: Database.Database, owner: string): void
         }
       }
     }
-  } catch { /* pre-migration shape: no action tables to redact */ }
 
   for (const id of rawIds) db.prepare("DELETE FROM messages WHERE id = ? AND user_id = ?").run(id, owner);
   // Cumulative artifacts lack per-fact lineage. Invalidate the owner's
