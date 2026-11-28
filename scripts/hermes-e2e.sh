@@ -92,6 +92,10 @@ pass "no host abmind service"
 export ABMIND_HOME="$TMPHOME"
 export ABMIND_USER_ID="e2e-user"
 export ABMIND_ENDPOINT="$SOCK"
+case "$ABMIND_HOME" in
+  "$TMPHOME"|"$TMPHOME"/*) ;;
+  *) fail "refusing: ABMIND_HOME is not the scratch home ($ABMIND_HOME)" ;;
+esac
 node dist/cli/abmind.js install --non-interactive --no-service --username e2e-user > "$TMPHOME/install.log" 2>&1 || true
 grep -q "abmind install complete" "$TMPHOME/install.log" || { tail -5 "$TMPHOME/install.log"; fail "abmind install"; }
 grep -q "daemon service: skipped (--no-service)" "$TMPHOME/install.log" || { tail -5 "$TMPHOME/install.log"; fail "install did not honor --no-service"; }
