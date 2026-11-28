@@ -56,7 +56,9 @@ describe("abmind-protocol", () => {
     expect(methods).toContain("private.lifecycleCheckpoint");
     expect(methods).toContain("private.lifecycleObserve");
     expect(methods).toContain("private.modelContext");
-    expect(methods.length).toBe(51);
+    expect(methods).toContain("private.dreamQuestions.list");
+    expect(methods).toContain("private.dreamQuestions.dismiss");
+    expect(methods.length).toBe(49);
   });
 
   it("assigns correct domains to system methods", () => {

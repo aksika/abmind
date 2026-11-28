@@ -4,9 +4,7 @@ import type {
   AbmindMethodMap,
   AbmindErrorBodyV1,
   ServiceCallContext,
-  DreamQuestionsNextPendingInput,
   DreamQuestionsListInput,
-  DreamQuestionsMarkAskedInput,
   DreamQuestionsDismissInput,
 } from "./abmind-protocol.js";
 import { errorBodyV1, METHOD_REGISTRY } from "./abmind-protocol.js";
@@ -24,8 +22,8 @@ import type {
 } from "./sealed-secret-service.js";
 import { DreamQuestionStore } from "./dream-question-store.js";
 import type {
-  NextPendingResult, ListResult,
-  MarkAskedResult, DismissResult,
+  ListResult,
+  DismissResult,
 } from "./dream-question-store.js";
 import type { ServiceDispatchDeps } from "./abmind-service.js";
 import { logDebug, logInfo } from "./mem-logger.js";
@@ -388,25 +386,11 @@ function requireDreamStore(manager: MemoryManager): DreamQuestionStore {
  * CAS whose outcome is data (asked/conflict/not_found, dismissed/
  * already_terminal/not_found); owner mismatch never reveals row existence.
  */
-export function dispatchDreamNextPending(
-  manager: MemoryManager,
-  input: DreamQuestionsNextPendingInput,
-): NextPendingResult {
-  return requireDreamStore(manager).nextPending(input.userId);
-}
-
 export function dispatchDreamList(
   manager: MemoryManager,
   input: DreamQuestionsListInput,
 ): ListResult {
   return requireDreamStore(manager).list(input.userId, input.status, input.limit);
-}
-
-export function dispatchDreamMarkAsked(
-  manager: MemoryManager,
-  input: DreamQuestionsMarkAskedInput,
-): MarkAskedResult {
-  return requireDreamStore(manager).markAsked(input.userId, input.questionId, input.deliveryKey);
 }
 
 export function dispatchDreamDismiss(
@@ -439,9 +423,7 @@ export type MemoryHandlerMethod =
   | "private.getRuntimeStatus"
   | "private.getCoreKnowledge"
   | "private.modelContext"
-  | "private.dreamQuestions.nextPending"
   | "private.dreamQuestions.list"
-  | "private.dreamQuestions.markAsked"
   | "private.dreamQuestions.dismiss";
 
 export const MEMORY_HANDLERS: {
@@ -466,9 +448,7 @@ export const MEMORY_HANDLERS: {
   "private.getRuntimeStatus": (deps, input) => dispatchGetRuntimeStatus(deps.manager, input),
   "private.getCoreKnowledge": (deps) => dispatchGetCoreKnowledge(deps.manager),
   "private.modelContext": (deps, input) => dispatchModelContext(deps.manager, input),
-  "private.dreamQuestions.nextPending": (deps, input) => dispatchDreamNextPending(deps.manager, input),
   "private.dreamQuestions.list": (deps, input) => dispatchDreamList(deps.manager, input),
-  "private.dreamQuestions.markAsked": (deps, input) => dispatchDreamMarkAsked(deps.manager, input),
   "private.dreamQuestions.dismiss": (deps, input) => dispatchDreamDismiss(deps.manager, input),
 };
 

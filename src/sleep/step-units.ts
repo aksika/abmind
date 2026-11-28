@@ -71,6 +71,8 @@ import {
 } from "./proposals.js";
 import type { ProposalApplyContext, ProposalOp, ProposalSnapshot } from "./proposals.js";
 import { checkStepCompletion, checkPrerequisite } from "./completion-checks.js";
+import { DreamQuestionStore } from "../dream-question-store.js";
+import { loadIdentityBlock } from "./identity-block.js";
 import { REVIEW_STEP_NAME, runReviewRepairStep } from "./step13.js";
 import type { Step13Extras } from "./step13.js";
 import {
@@ -404,78 +406,136 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
   // The fenced turn must never inherit a prior step's snapshot.
   scratch.proposal = null;
   try {
-    // #1937 A4: candidates come from the serving lexical projection. Without
-    // a serving generation the step skips with that reason — never a
-    // misleading "no new extractions" message.
-    try {
-      const { servingGeneration } = await import("../recall-projection-build.js");
-      const memDb = getMemoryDb(ctx.memory);
-      if (memDb && servingGeneration(memDb) === null) {
-        logInfo(TAG, `[SLEEP] ⏭ ${stepName} — recall projection not serving`);
-        scratch.vars.NEW_EXTRACTIONS = "No new durable knowledge this run.";
-        scratch.vars.CONTRADICTION_CANDIDATES = "Recall projection not serving — no candidates.";
-        return { kind: "skipped" };
+    const memDb = getMemoryDb(ctx.memory);
+    if (!memDb) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — memory database unavailable`);
+      return { kind: "skipped" };
+    }
+    const questionStore = new DreamQuestionStore(memDb, { now });
+    const asked = questionStore.askedForResolution(primaryUserId);
+    const snapshot = snapshotFor(ctx, stepName, ["question_correct", "question_close"], []);
+    if (!snapshot) return { kind: "skipped" };
+
+    // #1965: render each asked question with both memories and the owner's
+    // messages after asked_at. Only shown evidence may be cited later.
+    const answered: string[] = [];
+    for (const question of asked) {
+      const revisions = snapshotRevisions(memDb, primaryUserId, [question.memoryAId, question.memoryBId]);
+      const revisionA = revisions.get(question.memoryAId);
+      const revisionB = revisions.get(question.memoryBId);
+      if (revisionA === undefined || revisionB === undefined) continue;
+      const contents = sleepData.getDurableContents(primaryUserId, [question.memoryAId, question.memoryBId]);
+      const byId = new Map(contents.map((row) => [row.id, row]));
+      const memoryA = byId.get(question.memoryAId);
+      const memoryB = byId.get(question.memoryBId);
+      if (!memoryA || !memoryB) continue;
+      const messages = sleepData.getQuestionMessages(primaryUserId, question.askedAt, 20);
+      const lines = [
+        `[question=${question.id}] ${question.question}`,
+        `[id=${memoryA.id}] (${memoryA.memory_type}) ${memoryA.content.slice(0, 500)}`,
+        `[id=${memoryB.id}] (${memoryB.memory_type}) ${memoryB.content.slice(0, 500)}`,
+      ];
+      const shownMessages = new Set<number>();
+      for (const message of messages) {
+        const excerpt = redactSecrets(message.content).slice(0, 300);
+        lines.push(`[msg=${message.id}] [${message.role}] ${excerpt}`);
+        shownMessages.add(message.id);
+        snapshot.sources.set(message.id, excerpt.slice(0, 200));
       }
-    } catch { /* projection check unavailable — evidence path below decides */ }
+      snapshot.shown.set(memoryA.id, revisionA);
+      snapshot.shown.set(memoryB.id, revisionB);
+      snapshot.questions.set(question.id, {
+        a: question.memoryAId,
+        b: question.memoryBId,
+        shownMessages,
+      });
+      answered.push(lines.join("\n"));
+    }
+    scratch.vars.ANSWERED_QUESTIONS = answered.length > 0
+      ? answered.join("\n\n")
+      : "No asked questions with owner messages this run.";
+    scratch.vars.IDENTITY_BLOCK = await loadIdentityBlock(primaryUserId);
+
     // #1937: evidence is eligible durables created or revised by the current
     // run's settlement (run window plus receipt-returned ids below).
     const newRows = sleepData.getContradictionEvidence(primaryUserId, runStartedAt);
-    if (newRows.length === 0) {
-      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — no new durable knowledge this run`);
+    if (newRows.length === 0 && snapshot.questions.size === 0) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — no new durable knowledge and no asked questions`);
       scratch.vars.NEW_EXTRACTIONS = "No new durable knowledge this run.";
       scratch.vars.CONTRADICTION_CANDIDATES = "No existing durables with overlapping content found.";
       return { kind: "skipped" };
     }
-    scratch.vars.NEW_EXTRACTIONS = newRows.map(r => `[id=${r.id}] (${r.memory_type}) ${r.content.slice(0, 500)}`).join("\n");
-    for (const r of newRows) scratch.newEvidenceRevisions.set(r.id, r.revision);
-    const candidateIds = new Set<number>();
-    const candidateRows: Array<{ id: number; content: string; memory_type: string; revision: number }> = [];
-    for (const nr of newRows.slice(0, 5)) {
-      const keywords = nr.content.split(/\s+/).filter((w: string) => w.length > 3).slice(0, 3).join(" OR ");
-      if (!keywords) continue;
+    scratch.vars.NEW_EXTRACTIONS = newRows.length > 0
+      ? newRows.map(r => `[id=${r.id}] (${r.memory_type}) ${r.content.slice(0, 500)}`).join("\n")
+      : "No new durable knowledge this run.";
+
+    if (newRows.length > 0) {
+      // #1937 A4: candidates come from the serving lexical projection. Without
+      // a serving generation no new ASK can be evaluated; asked questions are
+      // still resolved from their shown evidence.
+      let projectionServing = true;
       try {
-        // Over-fetch per row: fellow current-run evidence ranks above older
-        // durables on shared tokens and is filtered below, so a tight limit
-        // would truncate the existing knowledge this step asks about.
-        const matches = sleepData.getContradictionCandidates(primaryUserId, keywords, nr.id, 20);
-        for (const m of matches) {
-          // Candidates are OTHER eligible durables — never fellow current-run
-          // evidence (spec: conflicts against existing knowledge).
-          if (scratch.newEvidenceRevisions.has(m.id)) continue;
-          if (!candidateIds.has(m.id) && candidateIds.size < 20) {
-            candidateIds.add(m.id);
-            candidateRows.push(m);
-          }
+        const { servingGeneration } = await import("../recall-projection-build.js");
+        projectionServing = servingGeneration(memDb) !== null;
+      } catch { /* projection check unavailable — evidence path below decides */ }
+      if (!projectionServing) {
+        if (snapshot.questions.size === 0) {
+          logInfo(TAG, `[SLEEP] ⏭ ${stepName} — recall projection not serving`);
+          scratch.vars.CONTRADICTION_CANDIDATES = "Recall projection not serving — no candidates.";
+          return { kind: "skipped" };
         }
-      } catch { /* FTS query might fail on special chars — skip */ }
-    }
-    for (const m of candidateRows) scratch.existingEvidenceRevisions.set(m.id, m.revision);
-    scratch.vars.CONTRADICTION_CANDIDATES = candidateRows.length > 0
-      ? candidateRows.map(r => `[id=${r.id}] (${r.memory_type}) ${r.content.slice(0, 500)}`).join("\n")
-      : "No existing durables with overlapping content found.";
-    // #1515: current-run attribution over durable ids rendered into
-    // NEW_EXTRACTIONS, plus receipt-returned settlement ids.
-    if (scratch.newEvidenceRevisions.size > 0) {
-      const step05PreparedAt = now();
-      const newIds = [...scratch.newEvidenceRevisions.keys()];
-      const currentRows = sleepData.getCurrentRunNewIds(primaryUserId, runStartedAt, step05PreparedAt, newIds);
-      for (const cr of currentRows) scratch.currentRunNewIds.add(cr);
-      try {
-        for (const receipt of readReceipts(ctx.memoryDir, ctx.runId)) {
-          if (receipt.op !== "store" && receipt.op !== "promote") continue;
-          if (receipt.disposition !== "accepted") continue;
-          if (typeof receipt.memoryId === "number" && scratch.newEvidenceRevisions.has(receipt.memoryId)) {
-            scratch.currentRunNewIds.add(receipt.memoryId);
-          }
+        scratch.vars.CONTRADICTION_CANDIDATES = "Recall projection not serving — no new questions.";
+      } else {
+        for (const r of newRows) scratch.newEvidenceRevisions.set(r.id, r.revision);
+        const candidateIds = new Set<number>();
+        const candidateRows: Array<{ id: number; content: string; memory_type: string; revision: number }> = [];
+        for (const nr of newRows.slice(0, 5)) {
+          const keywords = nr.content.split(/\s+/).filter((w: string) => w.length > 3).slice(0, 3).join(" OR ");
+          if (!keywords) continue;
+          try {
+            // Over-fetch per row: fellow current-run evidence ranks above older
+            // durables on shared tokens and is filtered below, so a tight limit
+            // would truncate the existing knowledge this step asks about.
+            const matches = sleepData.getContradictionCandidates(primaryUserId, keywords, nr.id, 20);
+            for (const m of matches) {
+              // Candidates are OTHER eligible durables — never fellow current-run
+              // evidence (spec: conflicts against existing knowledge).
+              if (scratch.newEvidenceRevisions.has(m.id)) continue;
+              if (!candidateIds.has(m.id) && candidateIds.size < 20) {
+                candidateIds.add(m.id);
+                candidateRows.push(m);
+              }
+            }
+          } catch { /* FTS query might fail on special chars — skip */ }
         }
-      } catch { /* receipt read reconciles to nothing */ }
+        for (const m of candidateRows) scratch.existingEvidenceRevisions.set(m.id, m.revision);
+        scratch.vars.CONTRADICTION_CANDIDATES = candidateRows.length > 0
+          ? candidateRows.map(r => `[id=${r.id}] (${r.memory_type}) ${r.content.slice(0, 500)}`).join("\n")
+          : "No existing durables with overlapping content found.";
+        // #1515: current-run attribution over durable ids rendered into
+        // NEW_EXTRACTIONS, plus receipt-returned settlement ids.
+        if (scratch.newEvidenceRevisions.size > 0) {
+          const step05PreparedAt = now();
+          const newIds = [...scratch.newEvidenceRevisions.keys()];
+          const currentRows = sleepData.getCurrentRunNewIds(primaryUserId, runStartedAt, step05PreparedAt, newIds);
+          for (const cr of currentRows) scratch.currentRunNewIds.add(cr);
+          try {
+            for (const receipt of readReceipts(ctx.memoryDir, ctx.runId)) {
+              if (receipt.op !== "store" && receipt.op !== "promote") continue;
+              if (receipt.disposition !== "accepted") continue;
+              if (typeof receipt.memoryId === "number" && scratch.newEvidenceRevisions.has(receipt.memoryId)) {
+                scratch.currentRunNewIds.add(receipt.memoryId);
+              }
+            }
+          } catch { /* receipt read reconciles to nothing */ }
+        }
+      }
+    } else {
+      scratch.vars.CONTRADICTION_CANDIDATES = "No new durable knowledge — no new questions.";
     }
-    // #1937 D2: ASK is the only output op and is authorized outside the
-    // proposal boundary (settlement processAskCandidates). The step stays
-    // fenced with no eligible verbs so the turn remains tool-less and any
-    // deleted directive rejects instead of mutating.
-    const snapshot = snapshotFor(ctx, stepName, [], []);
-    if (!snapshot) return { kind: "skipped" };
+
+    // #1965: QUESTION_CORRECT / QUESTION_CLOSE are the fenced ops; ASK stays
+    // outside the proposal boundary (settlement processAskCandidates).
     snapshot.currentRunNew = new Set(scratch.currentRunNewIds);
     scratch.proposal = snapshot;
     return null;
@@ -650,9 +710,9 @@ async function finishGcNoise(ctx: StepUnitContext, response: string): Promise<{ 
 }
 
 async function finishContradiction(_ctx: StepUnitContext, _response: string): Promise<{ failure: SleepFailure; stopWhenEssential: boolean } | null> {
-  // #1937 D2/D4: durable knowledge has no age-based decay and graph output is
-  // removed. No deterministic post-processing; ASK candidates are authorized
-  // in settlement from the retained step-05 response.
+  // #1965: QUESTION_CORRECT / QUESTION_CLOSE are applied by the fenced
+  // proposal boundary before this hook and receipts are persisted there.
+  // ASK candidates are authorized in settlement from the retained response.
   return null;
 }
 

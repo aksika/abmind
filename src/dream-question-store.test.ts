@@ -1,11 +1,11 @@
 /**
- * dream-question-store.test.ts — #1515 durable Dreamy clarification questions.
+ * dream-question-store.test.ts — #1515/#1965 durable Dreamy questions.
  *
  * Covers: schema rejection, canonical pair/revision mapping, race-safe active
- * uniqueness, global cap, two-user isolation, identical-key asked idempotency,
- * conflicting-key refusal, dismissal, evidence disappearance/invalidation/
- * revision resolution, resolution-before-expiry, terminal immutability, and
- * bounded 30-day pruning.
+ * uniqueness, global cap, two-user isolation, offer (cycle throttle, delivery
+ * key, expiry extension), answer resolution reads, close CAS, injected-clock
+ * validity, evidence disappearance/invalidation/revision resolution,
+ * resolution-before-expiry, terminal immutability, and bounded pruning.
  */
 
 import { describe, it, expect } from "vitest";
@@ -14,12 +14,15 @@ import { MEMORY_DB_SCHEMA_SQL, registerFunctions } from "./memory-db.js";
 import {
   DreamQuestionStore,
   ACTIVE_QUESTION_GLOBAL_CAP,
+  DREAM_QUESTION_CYCLE_META_KEY,
+  OFFER_EXPIRY_EXTENSION_MS,
 } from "./dream-question-store.js";
 
 function createDb(): Database.Database {
   const db = new Database(":memory:");
   registerFunctions(db);
   db.exec(MEMORY_DB_SCHEMA_SQL);
+  db.exec("CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value)");
   return db;
 }
 
@@ -136,7 +139,7 @@ describe("DreamQuestionStore insertCandidate", () => {
     seedEvidence(db, 20);
     const r = store.insertCandidate({ userId: "master", memoryAId: 10, memoryBId: 20, memoryARevision: 1, memoryBRevision: 1, question: "q?", sourceRunId: "r1" });
     expect(r.accepted).toBe(true);
-    expect(store.markAsked("master", "q-1", "delivery-1")).toEqual({ status: "asked" });
+    expect(store.offer("master", "packet-1")).toEqual({ id: "q-1", question: "q?" });
     expect(store.dismiss("master", "q-1")).toEqual({ status: "dismissed" });
     now += 3 * 24 * 3600_000;
     const again = store.insertCandidate({ userId: "master", memoryAId: 10, memoryBId: 20, memoryARevision: 1, memoryBRevision: 1, question: "q2?", sourceRunId: "r2" });
@@ -171,15 +174,15 @@ describe("DreamQuestionStore insertCandidate", () => {
     store.insertCandidate({ userId: "master", memoryAId: 10, memoryBId: 20, memoryARevision: 1, memoryBRevision: 1, question: "q?", sourceRunId: "r1" });
     store.insertCandidate({ userId: "other", memoryAId: 30, memoryBId: 40, memoryARevision: 1, memoryBRevision: 1, question: "other q?", sourceRunId: "r2" });
 
-    expect(store.nextPending("master")?.id).toBe("q-1");
-    expect(store.nextPending("other")?.id).toBe("q-2");
+    expect(store.offer("master", "packet-a")?.id).toBe("q-1");
+    expect(store.offer("other", "packet-b")?.id).toBe("q-2");
     expect(store.list("master").questions).toHaveLength(1);
     expect(store.list("master").questions[0]!.id).toBe("q-1");
 
-    expect(store.markAsked("master", "q-2", "k")).toEqual({ status: "not_found" });
+    expect(store.closeAnswered("master", "q-2")).toEqual({ status: "not_found" });
     expect(store.dismiss("master", "q-2")).toEqual({ status: "not_found" });
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = 'q-2'").get() as { status: string };
-    expect(row.status).toBe("pending");
+    expect(row.status).toBe("asked");
     db.close();
   });
 
@@ -201,66 +204,100 @@ describe("DreamQuestionStore insertCandidate", () => {
   });
 });
 
-describe("DreamQuestionStore markAsked / dismiss", () => {
+describe("DreamQuestionStore offer / closeAnswered", () => {
   let db: Database.Database;
   let store: DreamQuestionStore;
   let now = 1_000_000_000_000;
+  let seq = 0;
 
   function setup(): void {
     db = createDb();
     now = 1_000_000_000_000;
-    store = makeStore(db, () => now, () => "q-fixed");
+    seq = 0;
+    store = makeStore(db, () => now, () => seq++ === 0 ? "q-fixed" : `q-${seq}`);
     seedEvidence(db, 10);
     seedEvidence(db, 20);
     store.insertCandidate({ userId: "master", memoryAId: 10, memoryBId: 20, memoryARevision: 1, memoryBRevision: 1, question: "q?", sourceRunId: "r1" });
   }
 
-  it("marks asked with identical delivery key idempotently", () => {
+  it("offers the oldest pending row once and binds the packet key", () => {
     setup();
-    expect(store.markAsked("master", "q-fixed", "delivery-1")).toEqual({ status: "asked" });
-    expect(store.markAsked("master", "q-fixed", "delivery-1")).toEqual({ status: "asked" });
-    const row = db.prepare("SELECT status, asked_at, delivery_key FROM dream_questions WHERE id = 'q-fixed'").get() as { status: string; asked_at: number; delivery_key: string };
+    expect(store.offer("master", "packet-1")).toEqual({ id: "q-fixed", question: "q?" });
+    const row = db.prepare("SELECT status, asked_at, delivery_key, expires_at FROM dream_questions WHERE id = 'q-fixed'").get() as { status: string; asked_at: number; delivery_key: string; expires_at: number };
     expect(row.status).toBe("asked");
     expect(row.asked_at).toBe(now);
-    expect(row.delivery_key).toBe("delivery-1");
+    expect(row.delivery_key).toBe("packet:packet-1");
+    expect(row.expires_at).toBeGreaterThanOrEqual(now + OFFER_EXPIRY_EXTENSION_MS);
+    expect(store.offer("master", "packet-2")).toBeNull();
     db.close();
   });
 
-  it("refuses a conflicting delivery key", () => {
+  it("throttles to one question per sleep cycle and re-opens at the next boundary", () => {
     setup();
-    expect(store.markAsked("master", "q-fixed", "delivery-1")).toEqual({ status: "asked" });
-    expect(store.markAsked("master", "q-fixed", "delivery-2")).toEqual({ status: "conflict" });
-    const row = db.prepare("SELECT delivery_key FROM dream_questions WHERE id = 'q-fixed'").get() as { delivery_key: string };
-    expect(row.delivery_key).toBe("delivery-1");
+    expect(store.offer("master", "packet-1")).not.toBeNull();
+    store.recordCycleBoundary(now);
+    expect(store.offer("master", "packet-2")).toBeNull();
+    now += 24 * 3600_000;
+    store.recordCycleBoundary(now);
+    seedEvidence(db, 30);
+    store.insertCandidate({ userId: "master", memoryAId: 20, memoryBId: 30, memoryARevision: 1, memoryBRevision: 1, question: "second?", sourceRunId: "r2" });
+    expect(store.offer("master", "packet-3")?.question).toBe("second?");
     db.close();
   });
 
-  it("returns not_found for unknown ids and owner mismatch", () => {
+  it("returns asked rows oldest first with revisions and closes only asked rows", () => {
     setup();
-    expect(store.markAsked("master", "nope", "k")).toEqual({ status: "not_found" });
-    expect(store.dismiss("other-user", "q-fixed")).toEqual({ status: "not_found" });
-    const row = db.prepare("SELECT status FROM dream_questions WHERE id = 'q-fixed'").get() as { status: string };
-    expect(row.status).toBe("pending");
+    expect(store.askedForResolution("master")).toEqual([]);
+    expect(store.offer("master", "packet-1")).not.toBeNull();
+    const asked = store.askedForResolution("master");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      id: "q-fixed",
+      question: "q?",
+      memoryAId: 10,
+      memoryBId: 20,
+      memoryARevision: 1,
+      memoryBRevision: 1,
+      askedAt: now,
+    });
+    expect(store.closeAnswered("master", "q-fixed")).toEqual({ status: "resolved" });
+    expect(store.closeAnswered("master", "q-fixed")).toEqual({ status: "not_asked" });
+    expect(store.closeAnswered("master", "missing")).toEqual({ status: "not_found" });
+    expect(store.askedForResolution("master")).toEqual([]);
     db.close();
   });
 
-  it("dismisses pending and asked rows, preserves asked fields, and is terminal", () => {
-    setup();
-    expect(store.dismiss("master", "q-fixed")).toEqual({ status: "dismissed" });
-    expect(store.dismiss("master", "q-fixed")).toEqual({ status: "already_terminal" });
-    const row = db.prepare("SELECT status, dismissed_at FROM dream_questions WHERE id = 'q-fixed'").get() as { status: string; dismissed_at: number };
-    expect(row.status).toBe("dismissed");
-    expect(row.dismissed_at).toBe(now);
+  it("uses the injected clock for valid_to eligibility", () => {
+    db = createDb();
+    // Local noon on a fixed date: an expiry comparison against the real clock
+    // would see a different day.
+    now = new Date(2026, 7, 1, 12, 0, 0).getTime();
+    store = makeStore(db, () => now, () => "q-clock");
+    seedEvidence(db, 10);
+    seedEvidence(db, 20, "master", { validTo: "2026-08-01" });
+    store.insertCandidate({ userId: "master", memoryAId: 10, memoryBId: 20, memoryARevision: 1, memoryBRevision: 1, question: "q?", sourceRunId: "r1" });
+    expect(store.offer("master", "packet-1")).toBeNull();
+    const row = db.prepare("SELECT status FROM dream_questions WHERE id = 'q-clock'").get() as { status: string };
+    expect(row.status).toBe("resolved");
+    db.close();
+  });
 
-    // asked -> dismissed preserves delivery fields
+  it("leaves an unanswered asked question in place until it expires", () => {
     setup();
-    store.markAsked("master", "q-fixed", "delivery-1");
-    expect(store.dismiss("master", "q-fixed")).toEqual({ status: "dismissed" });
-    const askedRow = db.prepare("SELECT status, asked_at, delivery_key, dismissed_at FROM dream_questions WHERE id = 'q-fixed'").get() as { status: string; asked_at: number; delivery_key: string; dismissed_at: number };
-    expect(askedRow.status).toBe("dismissed");
-    expect(askedRow.asked_at).toBe(now);
-    expect(askedRow.delivery_key).toBe("delivery-1");
-    expect(askedRow.dismissed_at).toBe(now);
+    expect(store.offer("master", "packet-1")).not.toBeNull();
+    now += 24 * 3600_000;
+    expect(store.askedForResolution("master")).toHaveLength(1);
+    now += 8 * 24 * 3600_000;
+    expect(store.askedForResolution("master")).toEqual([]);
+    expect((db.prepare("SELECT status FROM dream_questions WHERE id = 'q-fixed'").get() as { status: string }).status).toBe("expired");
+    db.close();
+  });
+
+  it("sets status in the _meta cycle boundary key", () => {
+    setup();
+    store.recordCycleBoundary(now);
+    const row = db.prepare("SELECT value FROM _meta WHERE key = ?").get(DREAM_QUESTION_CYCLE_META_KEY) as { value: string };
+    expect(row.value).toBe(String(now));
     db.close();
   });
 });
@@ -290,7 +327,7 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20);
     const id = addCandidate(10, 20);
     db.prepare("DELETE FROM long_term_memories WHERE id = 10").run();
-    expect(store.nextPending("master")).toBeNull();
+    expect(store.offer("master", "packet-1")).toBeNull();
     const row = db.prepare("SELECT status, resolved_at FROM dream_questions WHERE id = ?").get(id) as { status: string; resolved_at: number };
     expect(row.status).toBe("resolved");
     expect(row.resolved_at).toBe(now);
@@ -302,8 +339,8 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 10);
     seedEvidence(db, 20);
     const id = addCandidate(10, 20);
-    db.prepare("UPDATE long_term_memories SET valid_to = '2026-08-01' WHERE id = 20").run();
-    store.nextPending("master");
+    db.prepare("UPDATE long_term_memories SET valid_to = '2001-09-09' WHERE id = 20").run();
+    store.offer("master", "packet-1");
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = ?").get(id) as { status: string };
     expect(row.status).toBe("resolved");
     db.close();
@@ -315,7 +352,7 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20);
     const id = addCandidate(10, 20, 1, 1);
     db.prepare("UPDATE long_term_memories SET revision = 2, semantic_revision = 2 WHERE id = 10").run();
-    store.nextPending("master");
+    store.offer("master", "packet-1");
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = ?").get(id) as { status: string };
     expect(row.status).toBe("resolved");
     db.close();
@@ -327,7 +364,7 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20);
     const id = addCandidate(10, 20);
     db.prepare("UPDATE long_term_memories SET classification = 4 WHERE id = 20").run();
-    store.nextPending("master");
+    store.offer("master", "packet-1");
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = ?").get(id) as { status: string };
     expect(row.status).toBe("resolved");
     db.close();
@@ -339,7 +376,7 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20, "master");
     const id = addCandidate(10, 20);
     db.prepare("UPDATE long_term_memories SET user_id = 'intruder' WHERE id = 20").run();
-    store.nextPending("master");
+    store.offer("master", "packet-1");
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = ?").get(id) as { status: string };
     expect(row.status).toBe("resolved");
     db.close();
@@ -352,7 +389,7 @@ describe("DreamQuestionStore reconciliation", () => {
     const id = addCandidate(10, 20);
     now += 8 * 24 * 3600_000;
     db.prepare("DELETE FROM long_term_memories WHERE id = 10").run();
-    store.nextPending("master");
+    store.offer("master", "packet-1");
     const row = db.prepare("SELECT status, resolved_at FROM dream_questions WHERE id = ?").get(id) as { status: string; resolved_at: number };
     expect(row.status).toBe("resolved");
     expect(row.resolved_at).toBe(now);
@@ -365,7 +402,7 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20);
     const id = addCandidate(10, 20);
     now += 8 * 24 * 3600_000;
-    expect(store.nextPending("master")).toBeNull();
+    expect(store.offer("master", "packet-1")).toBeNull();
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = ?").get(id) as { status: string };
     expect(row.status).toBe("expired");
     db.close();
@@ -377,10 +414,10 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20);
     const id = addCandidate(10, 20);
     db.prepare("DELETE FROM long_term_memories WHERE id = 10").run();
-    store.nextPending("master");
+    store.offer("master", "packet-1");
     // Terminal (resolved) row must not flip again even if evidence returns.
     seedEvidence(db, 10);
-    store.nextPending("master");
+    store.offer("master", "packet-2");
     const row = db.prepare("SELECT status FROM dream_questions WHERE id = ?").get(id) as { status: string };
     expect(row.status).toBe("resolved");
     db.close();
@@ -392,9 +429,9 @@ describe("DreamQuestionStore reconciliation", () => {
     seedEvidence(db, 20);
     const id = addCandidate(10, 20);
     db.prepare("DELETE FROM long_term_memories WHERE id = 10").run();
-    store.nextPending("master");
+    store.offer("master", "packet-1");
     now += 31 * 24 * 3600_000;
-    store.nextPending("master");
+    store.offer("master", "packet-2");
     const row = db.prepare("SELECT id FROM dream_questions WHERE id = ?").get(id);
     expect(row).toBeUndefined();
     db.close();
@@ -414,12 +451,14 @@ describe("DreamQuestionStore reconciliation", () => {
     const capped = store.list("master", undefined, 999);
     expect(capped.questions).toHaveLength(5);
     const first = all.questions[0]!.id;
-    store.markAsked("master", first, "k");
+    store.offer("master", "packet-1");
     const asked = store.list("master", "asked");
     expect(asked.questions).toHaveLength(1);
     expect(asked.questions[0]!.askedAt).toBeDefined();
+    expect(asked.questions[0]!.id).toBe(first);
     const pending = store.list("master", "pending");
     expect(pending.questions).toHaveLength(4);
+    expect(store.listAll("master").questions).toHaveLength(5);
     db.close();
   });
 });

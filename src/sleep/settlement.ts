@@ -41,6 +41,7 @@ import { metaSet, metaGetInt } from "../meta-store.js";
 import { toBoundedFailure } from "./failure-report.js";
 import { coverageCeilingTs, unclaimedRanges, formatRanges, CONSUMED_SESSION_SQL } from "./coverage.js";
 import { processAskCandidates } from "./ask-candidates.js";
+import type { AskCandidateSummary } from "./ask-candidates.js";
 import { evaluateSleepReview, countNonObservationExtractions } from "./review.js";
 import { projectResult } from "./result.js";
 import { readReceipts } from "./receipts.js";
@@ -222,12 +223,16 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     logWarn(TAG, `[REVIEW] skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // ── #1515: persist authorized step-05 clarification candidates ─────────
+  // ── #1515/#1965: persist authorized step-05 clarification candidates ───
   // Runs AFTER the #1653 downgrades and BEFORE terminal settlement. Step 05
   // must still be `ok` with a retained response — skipped, failed,
   // downgraded, cancelled, and terminally failed runs create no rows. The
   // whole block is isolated: a candidate, evidence, or store failure never
   // rewrites step status, report, watermark, lock settlement, or flushing.
+  let askSummary: AskCandidateSummary = { accepted: 0, rejected: [] };
+  let correctedCount = 0;
+  let closedCount = 0;
+  let activeQuestionCount = 0;
   try {
     const memDb = getMemoryDb(memory);
     if (memDb) {
@@ -243,7 +248,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
       // too.  Do not persist a question from step 05 when settlement will
       // report the run as failed and resumable.
       if (!terminalModelFailure && step05Ok && typeof retained === "string" && retained.length > 0) {
-        const accepted = processAskCandidates({
+        askSummary = processAskCandidates({
           response: retained,
           questionStore,
           memDb,
@@ -252,9 +257,24 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
           newEvidenceRevisions,
           existingEvidenceRevisions,
           currentRunNewIds,
+          now,
         });
-        if (accepted > 0) logInfo(TAG, `[QUESTIONS] Accepted ${accepted} clarification question(s)`);
+        if (askSummary.accepted > 0) logInfo(TAG, `[QUESTIONS] Accepted ${askSummary.accepted} clarification question(s)`);
       }
+
+      // #1965: answer receipts for this run and the owner's still-active rows.
+      try {
+        for (const receipt of readReceipts(memoryDir, runId)) {
+          if (receipt.disposition !== "accepted") continue;
+          if (receipt.op === "question_correct") correctedCount++;
+          else if (receipt.op === "question_close") closedCount++;
+        }
+      } catch { /* receipt reporting must never fail settlement */ }
+      activeQuestionCount = questionStore.list(primaryUserId).questions.length;
+
+      // The question-cycle boundary advances at every non-cancelled
+      // settlement, after reconcile. Offers compare asked_at against it.
+      questionStore.recordCycleBoundary(now());
     }
   } catch (err) {
     logWarn(TAG, `[QUESTIONS] candidate review skipped: ${err instanceof Error ? err.message : String(err)}`);
@@ -401,6 +421,14 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     logWarn(TAG, `[SLEEP] receipt summary skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // #1965: observable question cycle — created/rejected (with reasons),
+  // corrected, closed, and still active.
+  const rejectedTotal = askSummary.rejected.reduce((sum, entry) => sum + entry.count, 0);
+  const rejectedReasons = askSummary.rejected.length > 0
+    ? ` (${askSummary.rejected.slice(0, 3).map((entry) => `${entry.reason} x${entry.count}`).join("; ").slice(0, 160)})`
+    : "";
+  const questionsLine = `Questions: ${askSummary.accepted} created, ${rejectedTotal} rejected${rejectedReasons}, ${correctedCount} corrected, ${closedCount} closed, ${activeQuestionCount} active.`;
+
   const stepEntries = Object.entries(state.steps);
   const okCount = stepEntries.filter(([, s]) => s.status === "ok").length;
   const failCount = stepEntries.filter(([, s]) => s.status === "failed" || s.status === "timeout").length;
@@ -491,7 +519,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
   // both (a downgrade rewrites the step to failed). #1912: held acceptance
   // always preserves source work for resume, even with zero failed steps.
   const resumable = failedEssentials(state).length > 0 || terminalModelFailure !== null || failCount > 0 || acceptanceHolds;
-  const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine);
+  const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine, questionsLine);
   emitSleepEvent(onEvent, { type: "cycle_finished", runId, result });
   return result;
 }

@@ -1,5 +1,4 @@
 import type Database from "better-sqlite3";
-import { stripWakeUpQuestionMarker } from "./wake-up-question.js";
 import type { MemoryConfig } from "./memory-config.js";
 import type { MessageRecord } from "./mem-types.js";
 import type { MemoryIndex } from "./memory-index.js";
@@ -54,14 +53,8 @@ export class MessageStore {
       // #505 Stage A: skip system/test messages that should never become memories
       if (/\[NO_REPLY\]|connection test/i.test(record.content)) return null;
 
-      // #517: skip tool output / structured data blobs (assistant only, >200 chars).
-      // #1963: judge the delivered text, not the storage-only wake-up marker
-      // prefix; the marker itself starts with "[" and must not trip this skip.
-      // The stored row keeps the marker; readers strip it.
-      if (record.role === "assistant") {
-        const delivered = stripWakeUpQuestionMarker(record.content);
-        if (/^\s*[\[{]/.test(delivered) && delivered.length > 200) return null;
-      }
+      // #517: skip tool output / structured data blobs (assistant only, >200 chars)
+      if (record.role === "assistant" && /^\s*[\[{]/.test(record.content) && record.content.length > 200) return null;
 
       if (SCANNED_ROLES.has(record.role)) {
         const scan = scanForInjection(record.content);
@@ -157,7 +150,7 @@ export class MessageStore {
           LIMIT ?
         ) ORDER BY timestamp ASC, id ASC`,
       ).all(userId, since, limit) as Array<{ role: string; content: string; timestamp: number }>;
-      return rows.map(row => ({ ...row, content: stripWakeUpQuestionMarker(row.content) }));
+      return rows;
     } catch (err) { logWarn(TAG, `query failed: ${err instanceof Error ? err.message : String(err)}`); return []; }
   }
 

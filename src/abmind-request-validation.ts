@@ -5,7 +5,7 @@ import {
   ABMIND_PROTOCOL_VERSION, METHOD_REGISTRY, REQUEST_MAX_BYTES,
   REQUEST_ID_MAX, IDEMPOTENCY_KEY_MAX,
   SESSION_ORIGIN_MAX, PRINCIPAL_ID_MAX, CONTEXT_SESSION_ID_MAX,
-  QUESTION_ID_MAX, DELIVERY_KEY_MAX,
+  QUESTION_ID_MAX,
 } from "./abmind-protocol.js";
 import { validateOwnedRecallRequest } from "./owned-recall-contract.js";
 
@@ -325,10 +325,6 @@ function validateDreamUserPayload(payload: unknown): string | null {
   return null;
 }
 
-function validateDreamNextPendingPayload(payload: unknown): string | null {
-  return validateDreamUserPayload(payload);
-}
-
 function validateDreamListPayload(payload: unknown): string | null {
   const userError = validateDreamUserPayload(payload);
   if (userError) return userError;
@@ -340,18 +336,6 @@ function validateDreamListPayload(payload: unknown): string | null {
     && !["pending", "asked", "resolved", "expired", "dismissed"].includes(p.status as string)) {
     return "status must be a valid lifecycle status";
   }
-  return null;
-}
-
-function validateDreamMarkAskedPayload(payload: unknown): string | null {
-  const p = payload as Record<string, unknown>;
-  const userIdError = payloadRequiredString(p, "userId");
-  if (userIdError) return userIdError;
-  if ((p.userId as string).length > PRINCIPAL_ID_MAX) return `userId exceeds ${PRINCIPAL_ID_MAX} characters`;
-  if (payloadRequiredString(p, "questionId")) return payloadRequiredString(p, "questionId");
-  if ((p.questionId as string).length > QUESTION_ID_MAX) return `questionId exceeds ${QUESTION_ID_MAX} characters`;
-  if (payloadRequiredString(p, "deliveryKey")) return payloadRequiredString(p, "deliveryKey");
-  if ((p.deliveryKey as string).length > DELIVERY_KEY_MAX) return `deliveryKey exceeds ${DELIVERY_KEY_MAX} characters`;
   return null;
 }
 
@@ -418,9 +402,7 @@ const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "private.lifecycleStore": validateLifecycleStorePayload,
   "private.lifecycleCheckpoint": validateLifecycleCheckpointPayload,
   "private.lifecycleObserve": validateLifecycleObservePayload,
-  "private.dreamQuestions.nextPending": validateDreamNextPendingPayload,
   "private.dreamQuestions.list": validateDreamListPayload,
-  "private.dreamQuestions.markAsked": validateDreamMarkAskedPayload,
   "private.dreamQuestions.dismiss": validateDreamDismissPayload,
   "sleep.start": acceptAnyPayload,
   "sleep.status": acceptAnyPayload,

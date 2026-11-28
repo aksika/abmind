@@ -118,8 +118,8 @@ export { issueContinuation, resumeContinuation, resetContinuationsForTests } fro
 export { DreamQuestionStore } from "./dream-question-store.js";
 export type {
   DreamQuestionStatus, DreamQuestionWireProjection, StoredDreamQuestionProjection,
-  InsertCandidateInput, InsertCandidateResult, NextPendingResult, ListResult,
-  MarkAskedResult, DismissResult,
+  InsertCandidateInput, InsertCandidateResult, ListResult,
+  DismissResult, OfferedDreamQuestion, AskedDreamQuestion, CloseAnsweredResult,
 } from "./dream-question-store.js";
 
 // ── Sleep (public entry points only) ────────────────────────────────────────

@@ -154,6 +154,7 @@ export class HostMemoryLifecycle {
       const packet = await this.memory.recall({
         contract: OWNED_RECALL_CONTRACT,
         profile: "recall_fast",
+        intent: "automatic",
         identity: {
           principal: identity.principalId,
           ...(identity.host ? { host: identity.host } : {}),

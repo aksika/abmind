@@ -226,9 +226,7 @@ const LIVE_CAPABILITY_METHODS = [
   "private.embed",
   "private.getRecentConversation",
   "private.assembleSessionContext",
-  "private.dreamQuestions.nextPending",
   "private.dreamQuestions.list",
-  "private.dreamQuestions.markAsked",
   "private.dreamQuestions.dismiss",
 ];
 

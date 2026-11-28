@@ -46,6 +46,20 @@ def log_call(method, payload, key):
 
 
 LATE_PACKET_MARKER = "stub-late-packet"
+OFFER_MARKER = "offer-question"
+DREAM_SECTION = (
+    "\n\n[Dreamy — memory maintenance]\n"
+    "Dreamy needs the user's help with one memory. In this reply, ask the user:\n"
+    "\"Which city do you live in now: Munich or Berlin?\""
+)
+
+
+def packet_text(base, text):
+    """Stub transport echoes the owner text; with the offer marker it appends
+    a Dreamy section exactly as the abmind core would."""
+    if os.environ.get("STUB_OFFER_QUESTION") == "1" and OFFER_MARKER in (text or ""):
+        return base + DREAM_SECTION
+    return base
 
 
 def echoed_generation(payload, text):
@@ -66,7 +80,8 @@ def handle_abmind(method, payload):
                 "items": [{"ref": {"kind": "db", "layer": "durable", "recordId": 9,
                                    "owner": "u1", "version": "1"},
                            "excerpt": "test memory"}],
-                "text": "[1] (db:durable:9:u1:1) test memory",
+                "text": packet_text("[1] (db:durable:9:u1:1) test memory",
+                                    ((payload or {}).get("query") or {}).get("text")),
                 "effective": {"maxItems": 5, "maxOutputBytes": 2000,
                               "deadlineMs": 500, "policyVersion": "owned-v1"},
                 "stageOutcomes": {}, "omissionReasons": []}
@@ -84,7 +99,8 @@ def handle_abmind(method, payload):
             "items": [{"ref": {"kind": "db", "layer": "durable", "recordId": 3,
                                "owner": "u1", "version": "1"},
                        "excerpt": "test memory"}],
-            "text": "[1] (db:durable:3:u1:1) test memory",
+            "text": packet_text("[1] (db:durable:3:u1:1) test memory",
+                                (payload or {}).get("prompt")),
             "effective": {"maxItems": 5, "maxOutputBytes": 2000,
                           "deadlineMs": 500, "policyVersion": "owned-v1"},
             "stageOutcomes": {},

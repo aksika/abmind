@@ -152,6 +152,8 @@ export interface SetupOpts {
   seedMessages?: number;
   /** Fixed today as YYYY-MM-DD. Defaults to a stable test date. */
   today?: string;
+  /** Fixed "now" epoch ms. Defaults to local noon of `today`. */
+  now?: number;
   /** Seed today's lock file. Steps default to empty map. */
   preseedLock?: {
     status?: "ongoing" | "completed" | "suspended" | "failed";
@@ -166,13 +168,15 @@ export interface SetupOpts {
   };
   /** Seed a daily_YYYY-MM-DD.md file (for resume scenarios that start mid-cycle). */
   preseedDailyFile?: { date: string; content: string };
+  /** #1965: pin the manager's owner snapshot (offer/ask requires an owner). */
+  ownerSnapshot?: string;
 }
 
 export async function setupTestEnv(opts: SetupOpts = {}): Promise<TestEnv> {
   const memoryDir = mkdtempSync(join(tmpdir(), "sleep-orch-"));
   const todayIso = opts.today ?? "2026-04-18";
   const todayStr = todayIso.replace(/-/g, "");
-  const now = new Date(`${todayIso}T12:00:00`).getTime();
+  const now = opts.now ?? new Date(`${todayIso}T12:00:00`).getTime();
 
   // Set up a fake ABMIND_HOME with prompts + config — loadSleepSteps() reads
   // prompts from here, and the sleep manifest (sleep.json) from config/.
@@ -201,7 +205,7 @@ export async function setupTestEnv(opts: SetupOpts = {}): Promise<TestEnv> {
   // Init abmind
   const baseConfig = loadMemoryConfig();
   const memoryConfig: MemoryConfig = { ...baseConfig, memoryDir, memoryEnabled: true };
-  const memory = new MemoryManager(memoryConfig);
+  const memory = new MemoryManager(memoryConfig, opts.ownerSnapshot !== undefined ? { ownerSnapshot: opts.ownerSnapshot } : undefined);
   await memory.initialize({ skipEmbeddingCheck: true });
 
   const sleepDir = join(memoryDir, "sleep");

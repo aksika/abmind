@@ -11,6 +11,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import type Database from "better-sqlite3";
 import { getMemoryDb, getMemoryDir } from "./memory-manager.js";
 import type { MemoryManager } from "./memory-manager.js";
 import { personalSkipVerdict } from "./personal-recall.js";
@@ -31,6 +32,8 @@ import { runOwnedPipeline, anchorHashOf, OwnedPipelineCancelled } from "./owned-
 import type { OwnedPipelineItem } from "./owned-pipeline.js";
 import { resumeContinuation, issueContinuation } from "./owned-continuation.js";
 import { extractSignificantTerms } from "./trigram-search.js";
+import { DreamQuestionStore } from "./dream-question-store.js";
+import { logWarn } from "./mem-logger.js";
 import type {
   OwnedRecallRequest,
   OwnedRecallPacket,
@@ -41,6 +44,42 @@ import type {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+const DREAM_QUESTION_SECTION_HEADER = "[Dreamy — memory maintenance]";
+
+function renderDreamQuestionSection(question: string): string {
+  return `${DREAM_QUESTION_SECTION_HEADER}\nDreamy needs the user's help with one memory. In this reply, ask the user:\n"${question}"`;
+}
+
+/**
+ * #1965: append the owner's pending Dreamy question to an automatic fast
+ * packet. Only owner-scoped, automatic recall_fast packets participate;
+ * skipped and no-hit packets still carry the section. Offer failure is logged
+ * and never fails recall.
+ */
+function withDreamQuestion(
+  manager: MemoryManager,
+  db: Database.Database,
+  request: OwnedRecallRequest,
+  packet: OwnedRecallPacket,
+): OwnedRecallPacket {
+  if (request.profile !== "recall_fast" || request.intent !== "automatic") return packet;
+  const principal = request.identity.principal;
+  if (manager.getOwnerSnapshot() !== principal) return packet;
+  try {
+    const offered = new DreamQuestionStore(db).offer(principal, packet.packetId);
+    if (offered === null) return packet;
+    const section = renderDreamQuestionSection(offered.question);
+    return {
+      ...packet,
+      text: packet.text.length > 0 ? `${packet.text}\n\n${section}` : section,
+      dreamQuestionId: offered.id,
+    };
+  } catch (err) {
+    logWarn("owned-recall", `dream question offer skipped: ${err instanceof Error ? err.message : String(err)}`);
+    return packet;
+  }
 }
 
 export interface OwnedRecallOptions {
@@ -189,11 +228,11 @@ export async function ownedRecall(
       skip = false;
     }
     if (skip) {
-      return {
+      return withDreamQuestion(manager, db, request, {
         ...base, status: "skipped", items: [], text: "",
         stageOutcomes: { personal: { status: "completed", hitCount: 0, reason: "deterministic-skip" } },
         omissionReasons: [],
-      };
+      });
     }
   }
 
@@ -419,7 +458,7 @@ export async function ownedRecall(
     };
     serializedBytes = Buffer.byteLength(JSON.stringify(packet), "utf-8");
   }
-  return packet;
+  return withDreamQuestion(manager, db, request, packet);
 }
 
 /**

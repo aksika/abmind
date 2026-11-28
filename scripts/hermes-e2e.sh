@@ -104,7 +104,8 @@ chmod +x "$SHIMDIR/abmind"
 pass "PATH shim at $SHIMDIR/abmind"
 
 echo "── Stub lane (no daemon, scripted bridge) ──"
-HERMES_AGENT_DIR="$HERMES_DIR" "$PYTHON_BIN" hermes-plugin/tests/test_provider_contract.py || fail "stub lane"
+STUB_OFFER_QUESTION=1 ABMIND_E2E_OFFER_QUESTION=1 \
+  HERMES_AGENT_DIR="$HERMES_DIR" "$PYTHON_BIN" hermes-plugin/tests/test_provider_contract.py || fail "stub lane"
 pass "stub lane green"
 
 echo "── Start foreground daemon ──"
@@ -143,9 +144,13 @@ done
 pass "serving projection active (daemon restarted)"
 
 echo "── Real lane (real bridge + daemon + SQLite) ──"
+# #1965: seed one pending owner question; the first owner recall_fast packet
+# must carry it into the prefetch context with no plugin change.
+node scripts/seed-dream-question.mjs || fail "question fixture"
 PATH="$SHIMDIR:$PATH" \
 HERMES_AGENT_DIR="$HERMES_DIR" \
 ABMIND_E2E_BRIDGE=real \
+ABMIND_E2E_OFFER_QUESTION=1 \
 ABMIND_E2E_PRINCIPAL=e2e-user \
 ABMIND_SOCKET="$SOCK" \
 "$PYTHON_BIN" hermes-plugin/tests/test_provider_contract.py || {

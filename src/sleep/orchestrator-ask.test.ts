@@ -30,6 +30,7 @@ function createDb(): Database.Database {
   const db = new Database(":memory:");
   registerFunctions(db);
   db.exec(MEMORY_DB_SCHEMA_SQL);
+  db.exec("CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value)");
   return db;
 }
 
@@ -140,7 +141,7 @@ describe("processAskCandidates", () => {
   it("accepts a valid role-correct candidate with canonical pair/revision mapping", () => {
     const db = createDb();
     const ctx = makeContext(db, { response: 'ASK old_id=10 new_id=20 question="Did you prefer the old or the new city?"' });
-    const accepted = processAskCandidates(ctx);
+    const accepted = processAskCandidates(ctx).accepted;
     expect(accepted).toBe(1);
     const row = db.prepare("SELECT * FROM dream_questions").get() as Record<string, unknown>;
     expect(row.status).toBe("pending");
@@ -156,11 +157,11 @@ describe("processAskCandidates", () => {
     const swappedDb = createDb();
     // old_id=20, new_id=10 is a swapped-role line — must be rejected.
     const swapped = processAskCandidates(makeContext(swappedDb, { response: 'ASK old_id=20 new_id=10 question="Swapped roles should fail?"' }));
-    expect(swapped).toBe(0);
+    expect(swapped.accepted).toBe(0);
     // Canonical pair: old=11 (>), new=20 — memory_a = min(11,20).
     const okDb = createDb();
     const ok = processAskCandidates(makeContext(okDb, { response: 'ASK old_id=11 new_id=20 question="Does the user prefer the older fact?"' }));
-    expect(ok).toBe(1);
+    expect(ok.accepted).toBe(1);
     const row = okDb.prepare("SELECT memory_a_id, memory_b_id, memory_a_revision FROM dream_questions").get() as Record<string, unknown>;
     expect(row.memory_a_id).toBe(11);
     expect(row.memory_b_id).toBe(20);
@@ -178,11 +179,11 @@ describe("processAskCandidates", () => {
     ctx.newEvidenceRevisions = new Map([[20, 1], [21, 1], [22, 1]]);
     ctx.currentRunNewIds = new Set([20, 21]);
     // old_id never rendered as existing evidence.
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=999 new_id=20 question="Hallucinated old id?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=999 new_id=20 question="Hallucinated old id?"' }).accepted).toBe(0);
     // new_id never rendered as new evidence.
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=999 question="Hallucinated new id?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=999 question="Hallucinated new id?"' }).accepted).toBe(0);
     // new_id rendered but not attributed to the current run.
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=22 question="New id outside the run window?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=22 question="New id outside the run window?"' }).accepted).toBe(0);
     db.close();
   });
 
@@ -196,13 +197,13 @@ describe("processAskCandidates", () => {
       currentRunNewIds: new Set([20, 21, 31]),
     });
     // Cross-user old row.
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=30 new_id=20 question="Cross user old row?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=30 new_id=20 question="Cross user old row?"' }).accepted).toBe(0);
     // Invalidated new row (valid_to set).
     db.prepare("UPDATE long_term_memories SET valid_to = '2026-08-01' WHERE id = 21").run();
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=21 question="Invalidated new row?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=21 question="Invalidated new row?"' }).accepted).toBe(0);
     // Revision changed since snapshot.
     db.prepare("UPDATE long_term_memories SET revision = 2, semantic_revision = 2 WHERE id = 20").run();
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=20 question="Stale revision row?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=20 question="Stale revision row?"' }).accepted).toBe(0);
     db.close();
   });
 
@@ -210,14 +211,14 @@ describe("processAskCandidates", () => {
     const db = createDb();
     const ctx = makeContext(db);
     db.prepare("UPDATE long_term_memories SET classification = 4 WHERE id = 20").run();
-    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=20 question="High classification row?"' })).toBe(0);
+    expect(processAskCandidates({ ...ctx, response: 'ASK old_id=10 new_id=20 question="High classification row?"' }).accepted).toBe(0);
     db.close();
   });
 
   it("rejects secret-bearing questions", () => {
     const db = createDb();
     const ctx = makeContext(db, { response: 'ASK old_id=10 new_id=20 question="Is my sk-abcdefghijklmnopqrstuvwxyz123456 still valid?"' });
-    expect(processAskCandidates(ctx)).toBe(0);
+    expect(processAskCandidates(ctx).accepted).toBe(0);
     db.close();
   });
 
@@ -247,7 +248,7 @@ describe("processAskCandidates", () => {
       existingEvidenceRevisions: new Map([[10, 1], [11, 1], [12, 1], [13, 1]]),
       currentRunNewIds: new Set([20, 21, 22, 23]),
     };
-    expect(processAskCandidates(ctx)).toBe(3);
+    expect(processAskCandidates(ctx).accepted).toBe(3);
     expect(db.prepare("SELECT COUNT(*) AS c FROM dream_questions").get()).toEqual({ c: 3 });
     db.close();
   });
@@ -260,7 +261,7 @@ describe("processAskCandidates", () => {
         'ASK old_id=20 new_id=10 question="Reverse order duplicate?"',
       ].join("\n"),
     });
-    expect(processAskCandidates(ctx)).toBe(1);
+    expect(processAskCandidates(ctx).accepted).toBe(1);
     expect(db.prepare("SELECT COUNT(*) AS c FROM dream_questions").get()).toEqual({ c: 1 });
     db.close();
   });

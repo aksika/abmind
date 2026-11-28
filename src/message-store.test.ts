@@ -101,11 +101,6 @@ describe("MessageStore.getRecentConversation — bounded window (#1349)", () => 
     expect(rows[0]!.content).toBe("only-one");
   });
 
-  it("hides the storage-only wake-up marker from conversation readers", () => {
-    insert("assistant", "[WAKE-UP QUESTION id=q-1] Hello!\n\nDreamy needs your help with one memory: Which city?", Date.now());
-    const rows = manager.store.getRecentConversation("u1", 0, 10);
-    expect(rows[0]!.content).toBe("Hello!\n\nDreamy needs your help with one memory: Which city?");
-  });
 });
 
 /** #172 — role-based scanner gating in MessageStore.recordMessage. */
@@ -237,20 +232,6 @@ describe("MessageStore.recordMessage — ID return contract (#1329)", () => {
     const blob = "[" + "x".repeat(250) + "]";
     const id = manager.recordMessage(rec({ role: "assistant", content: blob }));
     expect(id).toBeNull();
-  });
-
-  it("stores a long wake-up-question greeting despite the leading storage marker (#1963)", () => {
-    const greeting = "Good morning! " + "Here is a quick look at your day. ".repeat(8)
-      + "\n\nDreamy needs your help with one memory: Which city do you live in now?";
-    const content = `[WAKE-UP QUESTION id=a4dbac5d-3054-4a85-b751-bd7c5f56a6bd] ${greeting}`;
-    expect(content.length).toBeGreaterThan(200);
-    const id = manager.recordMessage(rec({ role: "assistant", content }));
-    expect(id).toBeTypeOf("number");
-    const row = getMemoryDb(manager)!.prepare("SELECT content FROM messages WHERE id = ?").get(id) as { content: string };
-    expect(row.content).toBe(content);
-    // The #517 skip still applies to structured output behind the marker.
-    const blob = "[WAKE-UP QUESTION id=q-2] [" + "x".repeat(250) + "]";
-    expect(manager.recordMessage(rec({ role: "assistant", content: blob }))).toBeNull();
   });
 
   it("returns null for injection-blocked user content", () => {

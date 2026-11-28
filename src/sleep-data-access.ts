@@ -289,6 +289,42 @@ export class SleepDataAccess {
     return rows.filter((r) => !suppressed(this.db, userId, r.id));
   }
 
+  /** #1965: owner messages after a question was asked, both roles, oldest
+   *  first and bounded. Used to find the owner's answer. */
+  getQuestionMessages(
+    userId: string,
+    afterTs: number,
+    limit = 20,
+  ): Array<{ id: number; role: string; content: string }> {
+    const bounded = Math.max(1, Math.min(20, Math.floor(limit)));
+    try {
+      return this.db.prepare(
+        `SELECT id, role, content FROM messages
+         WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
+         ORDER BY id ASC LIMIT ?`,
+      ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
+    } catch {
+      return [];
+    }
+  }
+
+  /** #1965: eligible durable contents for an asked question's pair. */
+  getDurableContents(
+    userId: string,
+    ids: readonly number[],
+  ): Array<{ id: number; content: string; memory_type: string; revision: number }> {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => "?").join(",");
+    try {
+      return this.db.prepare(
+        `SELECT id, content, memory_type, revision FROM long_term_memories
+         WHERE user_id = ? AND ${durableEligibilitySql()} AND id IN (${placeholders})`,
+      ).all(userId, ...ids) as Array<{ id: number; content: string; memory_type: string; revision: number }>;
+    } catch {
+      return [];
+    }
+  }
+
   /** Owner-scoped durable pair read for ask-candidate evaluation. */
   getEvidencePair(userId: string, ids: readonly number[]): Array<{ id: number; valid_to: string | null; classification: number; revision: number }> {
     if (ids.length === 0) return [];

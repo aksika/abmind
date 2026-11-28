@@ -93,9 +93,17 @@ Do not invent source ids. Do not invent entities or relations not stated in the 
  *  flow share; it identifies the proposal grammar unambiguously. */
 export const EXTRACTION_PROMPT_MARKER = "PROPOSAL-EXTRACTION-V1";
 
-export function renderExtractionPrompt(dailyContent: string, batch: readonly OfferedMessage[], continuation: boolean): string {
+export function renderExtractionPrompt(
+  dailyContent: string,
+  batch: readonly OfferedMessage[],
+  continuation: boolean,
+  identityBlock = "",
+): string {
+  const identity = identityBlock.length > 0
+    ? `\n## Speakers\n\n${identityBlock}\n\nAttribute names to the right speaker: a name stated by the owner refers to that person, and the assistant's own name is not the owner's.\n`
+    : "";
   return `# ${EXTRACTION_PROMPT_MARKER} — Extract Memories
-
+${identity}
 ${continuation ? "Continuation batch — same rules as before." : "Here is today's conversation summary:"}
 ---
 ${dailyContent}
@@ -306,6 +314,8 @@ export async function runExtractionBatch(opts: {
   dailyContent: string;
   batch: readonly OfferedMessage[];
   continuation: boolean;
+  /** #1965: bounded speaker identity for attribution. */
+  identityBlock?: string;
   send: (prompt: string) => Promise<string>;
 }): Promise<{ responses: string[]; unhandled: number[] }> {
   const pending: OfferedMessage[] = [];
@@ -319,7 +329,7 @@ export async function runExtractionBatch(opts: {
   const responses: string[] = [];
   const unhandled: number[] = [];
   if (pending.length > 0) {
-    const response = await opts.send(renderExtractionPrompt(opts.dailyContent, pending, opts.continuation));
+    const response = await opts.send(renderExtractionPrompt(opts.dailyContent, pending, opts.continuation, opts.identityBlock ?? ""));
     responses.push(response);
 
     const decisions = partitionFrozenDecisions(response, pending);

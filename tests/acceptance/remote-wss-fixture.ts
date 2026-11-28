@@ -42,8 +42,7 @@ const MATRIX_METHODS = [
   "private.assembleSessionContext", "private.getRuntimeStatus",
   "private.getCoreKnowledge", "private.embed",
   "private.rebuildFts",
-  "private.dreamQuestions.nextPending", "private.dreamQuestions.list",
-  "private.dreamQuestions.markAsked", "private.dreamQuestions.dismiss",
+  "private.dreamQuestions.list", "private.dreamQuestions.dismiss",
   // #1384 — MCP adapter routes: recall/store plus the safe owner context
   // projection (getRuntimeStatus already above). #1928 M4 retires only the
   // redundant private.lifecycleRecall preflight. #1939 2c retires

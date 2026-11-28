@@ -32,6 +32,7 @@ function createDb(): Database.Database {
   const db = new Database(":memory:");
   registerFunctions(db);
   db.exec(MEMORY_DB_SCHEMA_SQL);
+  db.exec("CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value)");
   return db;
 }
 
@@ -167,11 +168,11 @@ describe("#1937 A2: revision change, supersession, or suppression resolves quest
         question: "Did you prefer the older or the newer living arrangement?",
         sourceRunId: "run-1",
       });
-      expect(store.nextPending("master")?.id).toBe("q-1");
+      expect(store.offer("master", "packet-1")?.id).toBe("q-1");
 
       // A revision change on either durable resolves.
       db.prepare("UPDATE long_term_memories SET revision = 2, semantic_revision = 2 WHERE id = 20").run();
-      expect(store.nextPending("master")).toBeNull();
+      expect(store.offer("master", "packet-2")).toBeNull();
       expect((db.prepare("SELECT status FROM dream_questions WHERE id = 'q-1'").get() as { status: string }).status).toBe("resolved");
 
       // A superseded durable resolves a fresh question too.
@@ -184,9 +185,9 @@ describe("#1937 A2: revision change, supersession, or suppression resolves quest
         question: "Second durable question?",
         sourceRunId: "run-2",
       });
-      expect(store2.nextPending("master")?.id).toBe("q-101");
+      expect(store2.offer("master", "packet-3")?.id).toBe("q-101");
       db.prepare("UPDATE long_term_memories SET superseded_by_id = 999 WHERE id = 20").run();
-      expect(store2.nextPending("master")).toBeNull();
+      expect(store2.offer("master", "packet-4")).toBeNull();
       expect((db.prepare("SELECT status FROM dream_questions WHERE id = 'q-101'").get() as { status: string }).status).toBe("resolved");
     } finally { db.close(); }
   });

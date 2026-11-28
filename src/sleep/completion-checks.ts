@@ -130,12 +130,13 @@ export function checkStepCompletion(ev: CompletionEvidence): CompletionVerdict {
       // (unhandled inputs return incomplete, never ok).
       return { status: "pass" };
     case "contradiction-and-graph": {
-      // #1937: ASK is the only output op (no proposal boundary). An ASK line
-      // or an explicit NO_QUESTIONS passes; anything else (including deleted
-      // CONTRADICT/RELATION directives) earns corrective input.
+      // #1965: answer proposals produce receipts; a response containing only
+      // QUESTION_CORRECT / QUESTION_CLOSE is a valid outcome. Otherwise an ASK
+      // line or an explicit NO_QUESTIONS passes.
+      if (ev.receipts.length > 0) return { status: "pass" };
       if (/^\s*ASK\b/m.test(ev.response) || /NO_QUESTIONS/i.test(ev.response)) return { status: "pass" };
       return correct(
-        "contradiction-and-graph stated no explicit outcome: emit ASK lines for material conflicts or NO_QUESTIONS",
+        "contradiction-and-graph stated no explicit outcome: emit answer proposals, ASK lines for material conflicts, or NO_QUESTIONS",
         null,
         [],
       );

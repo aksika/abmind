@@ -147,6 +147,7 @@ def main():
         check("bridge connected to the daemon", provider._bridge is not None
               and not provider._bridge_down)
         check("wake-up hydration returned text", isinstance(prompt, str))
+        real_prefetch_text = manager.prefetch_all("thanks!", session_id="sess-1")
     else:
         check("wake-up in system prompt", "wake hello" in prompt)
 
@@ -156,7 +157,19 @@ def main():
         check("trivial turn reaches the owner core (no host gate)", len(wire()) > before)
         check("trivial prefetch text is the owner packet text", text == "[1] (db:durable:3:u1:1) test memory", text[:120])
     else:
-        check("trivial prefetch served by the owner core (real)", isinstance(manager.prefetch_all("thanks!", session_id="sess-1"), str))
+        check("trivial prefetch served by the owner core (real)", isinstance(real_prefetch_text, str))
+
+    # #1965: the owner packet carries the Dreamy question into the ordinary
+    # prefetch context; the provider adds no delivery code.
+    if os.environ.get("ABMIND_E2E_OFFER_QUESTION") == "1":
+        if REAL:
+            offered_text = real_prefetch_text
+        else:
+            offered_text = manager.prefetch_all("offer-question turn", session_id="sess-1")
+        check("offered question reaches prefetch context",
+              "Dreamy — memory maintenance" in offered_text
+              and "Which city do you live in now: Munich or Berlin?" in offered_text,
+              offered_text[:200])
 
     # The tool store/recall round trip doubles as the marker for recall text.
     marker = "e2e marker hermes bridge lane alpha"
