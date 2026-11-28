@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * abmind install [--upgrade] [--force] — first-time setup of ~/.abmind.
+ * abmind install [--upgrade] [--force] [--no-service] — first-time setup of ~/.abmind.
+ * --no-service keeps the install hermetic: it never registers a host daemon
+ * or login autostart. E2E/scratch installs must use it.
  *
  * Seeds config, memory core files, encryption key. CLI wrappers are
  * managed by abtars deploy (writes to ~/.local/bin/).
@@ -13,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyManifest, packagePaths, readManifest, writeManifest } from '../src/deploy-lib/index.js';
 import { writeSoulPersonalized } from '../src/soul-seeder.js';
+import { parseInstallFlags } from './abmind-install-args.js';
 
 async function exists(p: string): Promise<boolean> {
   try {
@@ -89,30 +92,9 @@ function discoverFromAbtars(): { username?: string; agentName?: string } {
   return result;
 }
 
-function parseFlags(argv: readonly string[]): { upgrade: boolean; force: boolean; dryRun: boolean; nonInteractive: boolean; passphrase?: string; username?: string; agentName?: string } {
-  let passphrase: string | undefined;
-  const ppIdx = argv.indexOf('--passphrase');
-  if (ppIdx >= 0 && argv[ppIdx + 1]) passphrase = argv[ppIdx + 1];
-  let username: string | undefined;
-  const unIdx = argv.indexOf('--username');
-  if (unIdx >= 0 && argv[unIdx + 1]) username = argv[unIdx + 1];
-  let agentName: string | undefined;
-  const anIdx = argv.indexOf('--agent-name');
-  if (anIdx >= 0 && argv[anIdx + 1]) agentName = argv[anIdx + 1];
-  return {
-    upgrade: argv.includes('--upgrade'),
-    force: argv.includes('--force'),
-    dryRun: argv.includes('--dry-run'),
-    nonInteractive: argv.includes('--non-interactive'),
-    passphrase,
-    username,
-    agentName,
-  };
-}
-
 async function run(): Promise<number> {
   const installStart = Date.now();
-  const opts = parseFlags(process.argv.slice(2));
+  const opts = parseInstallFlags(process.argv.slice(2));
   const paths = packagePaths('abmind');
   const home = paths.home;
   const repoRoot = dirname(fileURLToPath(import.meta.url)).replace(/[/\\]dist[/\\]cli$/, '').replace(/[/\\]cli$/, '');
@@ -317,27 +299,35 @@ async function run(): Promise<number> {
   // #1387: abmind no longer mutates abtars-owned trees. Shared native deps
   // are resolved at runtime via NODE_PATH (~/.local/lib/node_modules/).
 
-  // Step 7: Daemon service (#1477)
-  const manifestAfterForSvc = await readManifest(paths.manifest);
-  const { reconcileDaemonService } = await import('../src/deploy-lib/abmind-service-reconciler.js');
-  const serviceResult = await reconcileDaemonService({
-    releaseChanged: false,
-    activeRelease: {
-      version: manifestAfterForSvc?.version ?? '',
-      commit: manifestAfterForSvc?.commit ?? null,
-      releaseId: '',
-    },
-    start: true,
-  });
-  const serviceFailed = serviceResult.state === "failed";
-  if (serviceResult.state === "unsupported") {
-    process.stdout.write(`✓ daemon service: ${serviceResult.reason} (skipped)\n`);
-  } else if (serviceResult.state === "ready") {
-    process.stdout.write(`✓ daemon service: ${serviceResult.action}\n`);
-  } else if (serviceResult.state === "needs-linger") {
-    process.stdout.write(`! daemon service ready but linger disabled — run: ${serviceResult.remediation}\n`);
-  } else if (serviceResult.state === "failed") {
-    process.stderr.write(`! daemon service failed — ${serviceResult.reason}\n`);
+  // Step 7: Daemon service (#1477). --no-service is the hermetic-install
+  // gate: tests and scratch installs must never register host autostart.
+  let serviceFailed = false;
+  let serviceState = "skipped";
+  if (opts.noService) {
+    process.stdout.write(`✓ daemon service: skipped (--no-service)\n`);
+  } else {
+    const manifestAfterForSvc = await readManifest(paths.manifest);
+    const { reconcileDaemonService } = await import('../src/deploy-lib/abmind-service-reconciler.js');
+    const serviceResult = await reconcileDaemonService({
+      releaseChanged: false,
+      activeRelease: {
+        version: manifestAfterForSvc?.version ?? '',
+        commit: manifestAfterForSvc?.commit ?? null,
+        releaseId: '',
+      },
+      start: true,
+    });
+    serviceFailed = serviceResult.state === "failed";
+    serviceState = serviceResult.state;
+    if (serviceResult.state === "unsupported") {
+      process.stdout.write(`✓ daemon service: ${serviceResult.reason} (skipped)\n`);
+    } else if (serviceResult.state === "ready") {
+      process.stdout.write(`✓ daemon service: ${serviceResult.action}\n`);
+    } else if (serviceResult.state === "needs-linger") {
+      process.stdout.write(`! daemon service ready but linger disabled — run: ${serviceResult.remediation}\n`);
+    } else if (serviceResult.state === "failed") {
+      process.stderr.write(`! daemon service failed — ${serviceResult.reason}\n`);
+    }
   }
 
   // Install log (#722 — detailed)
@@ -364,7 +354,7 @@ async function run(): Promise<number> {
     `✓ key.verify: ${existsSync(join(home, 'secret', 'key.verify')) ? '✓' : '✗'}`,
     `✓ memory.db: ${existsSync(join(home, 'memory', 'memory.db')) ? 'initialized' : 'missing'}`,
     existsSync(join(hd(), '.abtars')) ? `✓ abtars detected: ${join(hd(), '.abtars')}` : '✓ abtars not installed (standalone mode)',
-    `✓ daemon service: ${serviceResult.state === 'unsupported' ? 'skipped' : serviceResult.state}`,
+    `✓ daemon service: ${serviceState === 'unsupported' ? 'skipped' : serviceState}`,
     `✓ duration: ${elapsed}s`,
   ];
   try { appendFileSync(join(home, 'install.log'), logLines.join('\n') + '\n'); } catch { /* best effort */ }
