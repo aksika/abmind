@@ -209,6 +209,10 @@ export function enforceForgetMarkers(db: Database.Database, owner: string): void
   const episodeIds = new Set(all.filter(m => m.record_kind === "episode").map(m => m.record_id));
   const digests = new Set([...all.map(m => m.digest), ...roots.flatMap(l => l.digest ? [l.digest] : [])]);
   const durables = db.prepare("SELECT id, content, evidence, provenance FROM long_term_memories WHERE user_id = ?").all(owner) as Array<{ id: number; content: string; evidence: string; provenance: string }>;
+  // Durables removed by this pass, including cascade removals (forgotten
+  // source message, episode, or scoped parent). Actions citing them below are
+  // redacted too; durableIds itself stays the explicit marker set.
+  const removedDurableIds = new Set<number>();
   for (const row of durables) {
     const evidence: unknown = JSON.parse(row.evidence);
     const provenance: unknown = JSON.parse(row.provenance);
@@ -216,7 +220,10 @@ export function enforceForgetMarkers(db: Database.Database, owner: string): void
     if (durableIds.has(row.id) || refs.some(l => l.kind === "raw" && rawIds.has(l.id)) ||
       (object(provenance) && ((typeof provenance["episodeId"] === "number" && episodeIds.has(provenance["episodeId"])) ||
         (typeof provenance["scopedExceptionOf"] === "number" && durableIds.has(provenance["scopedExceptionOf"])))) ||
-      [...candidateForgetDigests(db, owner, row.content)].some(digest => digests.has(digest))) removeDurable(db, owner, row.id);
+      [...candidateForgetDigests(db, owner, row.content)].some(digest => digests.has(digest))) {
+      removeDurable(db, owner, row.id);
+      removedDurableIds.add(row.id);
+    }
   }
   const history = db.prepare("SELECT id, content, evidence FROM long_term_revisions WHERE user_id = ?").all(owner) as Array<{ id: number; content: string; evidence: string }>;
   for (const row of history) {
@@ -276,7 +283,7 @@ export function enforceForgetMarkers(db: Database.Database, owner: string): void
         const refs = refsByAction.get(action.id) ?? [];
         const forgottenRef = refs.some((ref) => {
           if (ref.ref_kind === "raw") return rawIds.has(ref.ref_id);
-          if (ref.ref_kind === "durable") return durableIds.has(ref.ref_id);
+          if (ref.ref_kind === "durable") return durableIds.has(ref.ref_id) || removedDurableIds.has(ref.ref_id);
           if (ref.ref_kind === "episode") return episodeIds.has(ref.ref_id);
           return false;
         });

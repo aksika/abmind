@@ -339,6 +339,54 @@ describe("#1925 open-loop continuity", () => {
     }
   });
 
+  it("still shows an offered loop's reply after the run window advanced past it", async () => {
+    // Regression: an offered loop whose post-offer messages fell outside one
+    // run window used to be skipped on every later run and stay offered.
+    const startedAt = Date.now();
+    const env = await setupTestEnv({
+      seedMessages: 0,
+      today: new Date(startedAt).toISOString().slice(0, 10),
+      now: startedAt,
+      ownerSnapshot: OWNER,
+    });
+    canned(env);
+    try {
+      const db = getMemoryDb(env.memory)!;
+      setPersonalState(db, "ready", { reason: "e2e-1925 offered window" });
+      const store = new MemoryActionStore(db, { now: () => startedAt, idGen: () => "loop-window" });
+      store.open({
+        userId: OWNER,
+        kind: "intention",
+        authority: "user_statement",
+        text: INTENTION,
+        condition: CONDITION,
+        sourceRunId: "seed-run",
+        sourceStep: "open-loops",
+        refs: [],
+      });
+      store.markEligible(OWNER, "loop-window", "the migration completed", []);
+      expect(store.offerNextInTransaction(OWNER, "packet-window", startedAt)?.id).toBe("loop-window");
+
+      const replyId = seedUserMessage(env, "That sidecar item is done.", startedAt + 1000);
+      // A previous run already consumed the reply: the watermark is past it.
+      db.prepare("INSERT OR REPLACE INTO extraction_watermarks (user_id, last_processed_timestamp) VALUES (?, ?)")
+        .run(OWNER, startedAt + 2000);
+      seedUserMessage(env, "Unrelated chat in the new window.", startedAt + 3000);
+
+      env.runtime.setBuilder("Open Loops", (prompt: string) => {
+        if (!prompt.includes("[loop=loop-window]")) return "NO_LOOP_CHANGES\n";
+        const msg = /after offer: \[msg=(\d+)\] \[user\] That sidecar item is done/.exec(prompt)?.[1];
+        return msg ? `LOOP_RESOLVE loop=loop-window evidence=msg:${msg}\n` : "NO_LOOP_CHANGES\n";
+      });
+      const run = await runSleepCycle(baseOpts(env, () => startedAt + 3600_000, { fresh: true }));
+      expect(run.status).toBe("completed");
+      expect(store.get(OWNER, "loop-window")?.state).toBe("resolved");
+      expect(store.refs(OWNER, "loop-window")).toContainEqual({ kind: "raw", id: replyId, role: "evidence" });
+    } finally {
+      env.cleanup();
+    }
+  });
+
   it("gives the shared maintenance slot to a pending Dreamy question first", async () => {
     const startedAt = Date.now();
     const env = await setupTestEnv({

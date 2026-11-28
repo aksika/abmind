@@ -577,16 +577,26 @@ async function prepareOpenLoops(ctx: StepUnitContext): Promise<StepUnitOutcome |
       shownMessages.add(message.id);
     }
 
-    // Offered loops need their post-offer messages inside the shown window;
-    // otherwise they stay untouched this run rather than being judged on
-    // evidence the model cannot see.
+    // Offered loops always show the owner conversation that followed the
+    // offer (bounded, like #1965 answers), even when the run window is full
+    // or has already advanced past it. Skipping them instead would leave a
+    // loop in `offered` forever once its answer fell outside one window.
     const loopLines: string[] = [];
     for (const loop of active) {
-      if (loop.state === "offered" && loop.offeredAt !== null) {
-        const afterOffer = sleepData.getOpenLoopWindowMessages(primaryUserId, loop.offeredAt, 60);
-        if (afterOffer.length > 0 && !afterOffer.some((message) => shownMessages.has(message.id))) continue;
-      }
       loopLines.push(`[loop=${loop.id}] (${loop.state}, offered ${loop.offerCount}x) ${loop.text} | when: ${loop.condition ?? ""}`);
+      if (loop.state === "offered" && loop.offeredAt !== null) {
+        const afterOffer = sleepData.getOpenLoopWindowMessages(primaryUserId, loop.offeredAt, 20);
+        const unseen = afterOffer.filter((message) => !shownMessages.has(message.id));
+        for (const message of unseen) {
+          const excerpt = redactSecrets(message.content).slice(0, 300);
+          snapshot.sources.set(message.id, excerpt.slice(0, 200));
+          shownMessages.add(message.id);
+          loopLines.push(`  after offer: [msg=${message.id}] [${message.role}] ${excerpt}`);
+        }
+        if (afterOffer.length > 0 && unseen.length === 0) {
+          loopLines.push("  after offer: see the owner conversation below");
+        }
+      }
       snapshot.loops.set(loop.id, {
         state: loop.state,
         offeredAt: loop.offeredAt,

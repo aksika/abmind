@@ -94,6 +94,18 @@ const OPEN_LINE = (text = "revisit the sidecar installer after the migration") =
   `LOOP_OPEN authority=user_statement evidence=msg:${USER_MSG} text=${JSON.stringify(text)} condition=${JSON.stringify("the migration is complete and verified")}`;
 
 describe("#1925 open-loop proposals", () => {
+  it("turns a store refusal into a rejected receipt instead of failing the batch", async () => {
+    const db = createDb();
+    seedMessage(db, USER_MSG, "user", "let's revisit the sidecar installer after the migration");
+    // The dataset left readiness (e.g. a restore in progress) after the
+    // snapshot was built: every loop write refuses at the store.
+    setPersonalState(db, "interrupted", { reason: "restore in progress" });
+    const result = await apply(db, makeSnapshot(), `${OPEN_LINE()}\nLOOP_DISMISS loop=loop-1 evidence=msg:${USER_MSG}`);
+    expect(result.receipts.map((r) => r.disposition)).toEqual(["rejected", "rejected"]);
+    expect(result.receipts[0]?.reason).toMatch(/loop store refused/);
+    expect(result.receipts[1]).toMatchObject({ op: "loop_dismiss", actionId: "loop-1" });
+    expect((db.prepare("SELECT COUNT(*) AS c FROM memory_actions").get() as { c: number }).c).toBe(0);
+  });
   it("is a proposal-only step (tool-less Hermes runner contract)", () => {
     expect(isProposalOnlyStep("open-loops")).toBe(true);
   });

@@ -191,6 +191,43 @@ describe("backup/restore", () => {
     expect((db.prepare("SELECT COUNT(*) AS c FROM memory_action_refs WHERE action_id = 'loop-forget'").get() as { c: number }).c).toBe(1);
   });
 
+  it("redacts a loop whose cited durable is removed by the forget cascade", () => {
+    setPersonalState(db, "ready", { reason: "backup-forget-cascade" });
+    const insertMessage = db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES ('user1', 's1', 'user', ?, 1000)");
+    const sourceId = Number(insertMessage.run("revisit the sidecar installer after the migration").lastInsertRowid);
+    const durableSourceId = Number(insertMessage.run("the migration finished yesterday").lastInsertRowid);
+    db.prepare(
+      `INSERT INTO long_term_memories
+         (id, user_id, memory_type, content, authority, applicability_scope, provenance, evidence,
+          classification, encrypted, sealed_format_version, revision, semantic_revision, created_at, updated_at)
+       VALUES (77, 'user1', 'event', 'the migration finished', 'user_statement', '{"scope":"general"}', '{}', ?,
+          1, 0, 0, 1, 1, 1000, 1000)`,
+    ).run(JSON.stringify([{ kind: "user_message", ref: `messages:${durableSourceId}`, excerpt: "the migration finished yesterday", classification: 1 }]));
+    const store = new MemoryActionStore(db, { now: () => 1000, idGen: () => "loop-cascade" });
+    store.open({
+      userId: "user1",
+      kind: "intention",
+      authority: "user_statement",
+      text: "revisit the sidecar installer after the migration",
+      condition: "the migration is complete and verified",
+      sourceRunId: "run-1",
+      sourceStep: "open-loops",
+      refs: [{ kind: "raw", id: sourceId }],
+    });
+    store.markEligible("user1", "loop-cascade", "the migration finished", [{ kind: "durable", id: 77 }]);
+
+    // Forget only the durable's source message: the durable cascades away and
+    // the loop citing it must not keep a paraphrase of it.
+    const op = forgetPersonal(db, {
+      owner: "user1", callerOwner: "user1",
+      targets: [{ kind: "raw", messageIds: [durableSourceId] }], memoryDir, actorId: "test",
+    });
+    expect(op.state).toBe("complete");
+    expect(db.prepare("SELECT 1 FROM long_term_memories WHERE id = 77").get()).toBeUndefined();
+    const row = db.prepare("SELECT state, text, eligible_reason, close_reason FROM memory_actions WHERE id = 'loop-cascade'").get();
+    expect(row).toEqual({ state: "dismissed", text: "[forgotten]", eligible_reason: "[forgotten]", close_reason: "forgotten" });
+  });
+
   it("restores a promoted operational-memory aggregate", () => {
     const store = new OperationalMemoryStore(db);
     const draft = store.createDraft({ lesson: "Use the focused suite", suggestedScopeLevel: "global", confidence: 90 });

@@ -432,7 +432,18 @@ export function dispatchMemoryActionsDismiss(
   manager: MemoryManager,
   input: MemoryActionsDismissInput,
 ): MemoryActionDismissResult {
-  return requireActionStore(manager).dismiss(input.userId, input.actionId);
+  const store = requireActionStore(manager);
+  try {
+    return store.dismiss(input.userId, input.actionId);
+  } catch (err) {
+    // The store refuses before writing (dataset not ready, owner forget
+    // pending). Report that as a typed refusal, not an unknown outcome.
+    throw new PrivateMutationError(errorBodyV1(
+      "unavailable",
+      `action dismiss refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`,
+      "pre_dispatch",
+    ));
+  }
 }
 
 // ── Typed handler table (#1885) ────────────────────────────────────────────

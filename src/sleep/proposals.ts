@@ -643,6 +643,27 @@ async function applyLoopProposal(
   args: Map<string, string>,
   state: LoopResponseState,
 ): Promise<ApplyResult> {
+  // A store refusal (dataset not ready, owner forget pending) or write error
+  // is this proposal's rejection. Letting it escape would fail the step after
+  // earlier proposals in the batch already committed without receipts.
+  try {
+    return await applyLoopProposalUnguarded(ctx, op, args, state);
+  } catch (err) {
+    const loopId = args.get("loop");
+    return {
+      disposition: "rejected",
+      reason: `loop store refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`,
+      ...(loopId !== undefined && loopId.length <= 128 ? { actionId: loopId } : {}),
+    };
+  }
+}
+
+async function applyLoopProposalUnguarded(
+  ctx: ProposalApplyContext,
+  op: "loop_open" | "loop_eligible" | "loop_resolve" | "loop_dismiss" | "loop_supersede",
+  args: Map<string, string>,
+  state: LoopResponseState,
+): Promise<ApplyResult> {
   const store = new MemoryActionStore(ctx.db, ctx.now !== undefined ? { now: ctx.now } : undefined);
 
   if (op === "loop_open") {
