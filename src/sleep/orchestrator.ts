@@ -787,6 +787,7 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
       terminalModelFailure,
       newEvidenceRevisions: scratch.newEvidenceRevisions,
       existingEvidenceRevisions: scratch.existingEvidenceRevisions,
+      loopSnapshot: scratch.proposalByStep.get("open-loops")?.loops ?? null,
       currentRunNewIds: scratch.currentRunNewIds,
       acceptedOutputChars: scratch.acceptedOutputChars,
       stepOrder: steps.map(s => s.name),

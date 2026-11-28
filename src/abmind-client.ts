@@ -27,6 +27,7 @@ import type {
 import type { ObservationInput, ObservationReceipt } from "./host-integration/observations.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
 import type { DreamQuestionStatus, DreamQuestionWireProjection } from "./dream-question-store.js";
+import type { MemoryActionProjection, MemoryActionState } from "./memory-action-store.js";
 import type { DoctorCheckResult, DoctorRepairAction, DoctorRepairResult } from "./abmind-protocol.js";
 import type { AbmindRouteSnapshotV1 } from "./remote/route-contract.js";
 
@@ -80,6 +81,11 @@ export interface AbmindPrivateMemoryApi {
   dreamQuestions: {
     list(userId: string, status?: DreamQuestionStatus, limit?: number): Promise<{ questions: DreamQuestionWireProjection[] }>;
     dismiss(input: { userId: string; questionId: string }, idempotencyKey?: string): Promise<{ status: "dismissed" | "not_found" | "already_terminal" }>;
+  };
+  // #1925: owner-scoped open-loop actions (list/dismiss only).
+  actions: {
+    list(input: { userId: string; status?: MemoryActionState; kind?: string; limit?: number; all?: boolean }): Promise<{ actions: MemoryActionProjection[] }>;
+    dismiss(input: { userId: string; actionId: string }, idempotencyKey?: string): Promise<{ status: "dismissed" | "not_found" | "already_terminal" }>;
   };
 }
 
@@ -197,6 +203,10 @@ export class AbmindClient {
       dreamQuestions: {
         list: (userId, status, limit) => this.call("private.dreamQuestions.list", { userId, status, limit }),
         dismiss: (p, key) => this.call("private.dreamQuestions.dismiss", p, key),
+      },
+      actions: {
+        list: (p) => this.call("private.actions.list", p),
+        dismiss: (p, key) => this.call("private.actions.dismiss", p, key),
       },
     };
 

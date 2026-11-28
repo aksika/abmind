@@ -79,6 +79,7 @@ export function cannedQuietFencedResponses(runtime: MockRuntime): void {
     return "Retrospective appended to the daily file.";
   });
   runtime.setResponse("Clarification Questions", "NO_QUESTIONS\n");
+  runtime.setResponse("Open Loops", "NO_LOOP_CHANGES\n");
   runtime.setResponse("Post-Retro Derivation", "No knowledge changes.");
   runtime.setResponse("Dream journal", "0 observations proposed.\nDream journal: nothing non-obvious surfaced.");
   runtime.setResponse("Review the past week's conversations", "no recommendations");

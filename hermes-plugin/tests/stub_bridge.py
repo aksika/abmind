@@ -47,18 +47,29 @@ def log_call(method, payload, key):
 
 LATE_PACKET_MARKER = "stub-late-packet"
 OFFER_MARKER = "offer-question"
+LOOP_MARKER = "offer-loop"
 DREAM_SECTION = (
     "\n\n[Dreamy — memory maintenance]\n"
     "Dreamy needs the user's help with one memory. In this reply, ask the user:\n"
     "\"Which city do you live in now: Munich or Berlin?\""
 )
+LOOP_SECTION = (
+    "\n\n[Open loop — follow-up]\n"
+    "Earlier the user wanted to come back to this when it became relevant:\n"
+    "\"revisit the sidecar installer after the migration\" "
+    "(when: the migration is complete and verified). "
+    "It looks relevant now: the migration completed.\n"
+    "In this reply, briefly ask the user whether to pick it up."
+)
 
 
 def packet_text(base, text):
-    """Stub transport echoes the owner text; with the offer marker it appends
-    a Dreamy section exactly as the abmind core would."""
+    """Stub transport echoes the owner text; with an offer marker it appends
+    the same section shape the abmind core would."""
     if os.environ.get("STUB_OFFER_QUESTION") == "1" and OFFER_MARKER in (text or ""):
         return base + DREAM_SECTION
+    if os.environ.get("STUB_OFFER_LOOP") == "1" and LOOP_MARKER in (text or ""):
+        return base + LOOP_SECTION
     return base
 
 

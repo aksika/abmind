@@ -19,6 +19,8 @@ import type { MemoryManager } from "../memory-manager.js";
 import type { SleepDataAccess } from "../sleep-data-access.js";
 import type { StateSnapshot } from "../sleep-state-gatherer.js";
 import { DreamQuestionStore } from "../dream-question-store.js";
+import { MemoryActionStore } from "../memory-action-store.js";
+import type { SnapshotLoop } from "./proposals.js";
 import { readDailyArtifact } from "./sleep-extract-daily.js";
 import { logInfo, logWarn } from "../mem-logger.js";
 import { parseNumberEnv } from "../mem-env.js";
@@ -76,6 +78,8 @@ export interface SettlementInput {
   terminalModelFailure: { stepId: string; reason: SleepModelFailureReason; failure: SleepFailure } | null;
   newEvidenceRevisions: ReadonlyMap<number, number>;
   existingEvidenceRevisions: ReadonlyMap<number, number>;
+  /** #1925: loops rendered into this run's open-loops step. */
+  loopSnapshot?: ReadonlyMap<string, SnapshotLoop> | null;
   currentRunNewIds: ReadonlySet<number>;
   acceptedOutputChars: ReadonlyMap<string, number>;
   stepOrder: readonly string[];
@@ -138,7 +142,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     gcCycleSelection, onEvent, snapshot, vars, primaryUserId, modelUsed, memoryDir,
     wiredResults, terminalModelFailure, newEvidenceRevisions, existingEvidenceRevisions,
     currentRunNewIds, acceptedOutputChars, stepOrder, now, signal, startedAt,
-    acceptance, manifestHasReview, steppedLevel,
+    acceptance, manifestHasReview, steppedLevel, loopSnapshot,
   } = input;
   // #1807: run-local GC diagnostic continues here — the pre-loop finding wins,
   // a flush-time incompatible artifact only reports when nothing did yet.
@@ -279,6 +283,57 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
   } catch (err) {
     logWarn(TAG, `[QUESTIONS] candidate review skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
+
+  // ── #1925: open-loop settlement ──────────────────────────────────────────
+  // Isolated like the question block: it can never change step status,
+  // watermark or lock. Reversion only runs for a retained, ok, non-terminal
+  // step; the report line is always observable.
+  let loopsOpened = 0;
+  let loopsEligible = 0;
+  let loopsResolved = 0;
+  let loopsDismissed = 0;
+  let loopsSuperseded = 0;
+  let loopsRejected = 0;
+  let activeLoopCount = 0;
+  try {
+    const memDb = getMemoryDb(memory);
+    if (memDb) {
+      const actionStore = new MemoryActionStore(memDb, { now });
+      const loopReceipts = readReceipts(memoryDir, runId).filter((receipt) => receipt.step === "open-loops");
+      const acceptedTargets = new Set<string>();
+      for (const receipt of loopReceipts) {
+        if (receipt.disposition === "rejected") {
+          if (receipt.op.startsWith("loop_")) loopsRejected++;
+          continue;
+        }
+        if (receipt.disposition !== "accepted") continue;
+        if (typeof receipt.actionId === "string") acceptedTargets.add(receipt.actionId);
+        if (receipt.op === "loop_open") loopsOpened++;
+        else if (receipt.op === "loop_eligible") loopsEligible++;
+        else if (receipt.op === "loop_resolve") loopsResolved++;
+        else if (receipt.op === "loop_dismiss") loopsDismissed++;
+        else if (receipt.op === "loop_supersede") {
+          loopsSuperseded++;
+          loopsOpened++;
+        }
+      }
+
+      const stepOk = state.steps["open-loops"]?.status === "ok";
+      const retained = vars.OPEN_LOOPS_OUTPUT;
+      if (!terminalModelFailure && stepOk && typeof retained === "string" && retained.length > 0 && loopSnapshot) {
+        for (const [id, loop] of loopSnapshot) {
+          if (loop.state !== "offered" || loop.offeredAt === null || acceptedTargets.has(id)) continue;
+          const afterOffer = sleepData.getOpenLoopWindowMessages(primaryUserId, loop.offeredAt, 60);
+          if (afterOffer.length > 0) actionStore.revertOffered(primaryUserId, id);
+        }
+        actionStore.markChecked(primaryUserId, [...loopSnapshot.keys()], now());
+      }
+      activeLoopCount = actionStore.listActive(primaryUserId).length;
+    }
+  } catch (err) {
+    logWarn(TAG, `[LOOPS] settlement skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const loopsLine = `Loops: ${loopsOpened} opened, ${loopsEligible} eligible, ${loopsResolved} resolved, ${loopsDismissed} dismissed, ${loopsSuperseded} superseded, ${loopsRejected} rejected, ${activeLoopCount} active.`;
 
   // #1603: the gate for the lock status, the watermark, and the garbage
   // flush is "no essential step failed" — a non-essential step's failure
@@ -519,7 +574,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
   // both (a downgrade rewrites the step to failed). #1912: held acceptance
   // always preserves source work for resume, even with zero failed steps.
   const resumable = failedEssentials(state).length > 0 || terminalModelFailure !== null || failCount > 0 || acceptanceHolds;
-  const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine, questionsLine);
+  const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine, questionsLine, loopsLine);
   emitSleepEvent(onEvent, { type: "cycle_finished", runId, result });
   return result;
 }

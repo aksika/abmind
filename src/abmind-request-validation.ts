@@ -5,7 +5,7 @@ import {
   ABMIND_PROTOCOL_VERSION, METHOD_REGISTRY, REQUEST_MAX_BYTES,
   REQUEST_ID_MAX, IDEMPOTENCY_KEY_MAX,
   SESSION_ORIGIN_MAX, PRINCIPAL_ID_MAX, CONTEXT_SESSION_ID_MAX,
-  QUESTION_ID_MAX,
+  QUESTION_ID_MAX, ACTION_ID_MAX,
 } from "./abmind-protocol.js";
 import { validateOwnedRecallRequest } from "./owned-recall-contract.js";
 
@@ -349,6 +349,36 @@ function validateDreamDismissPayload(payload: unknown): string | null {
   return null;
 }
 
+const MEMORY_ACTION_STATES = ["open", "eligible", "offered", "resolved", "dismissed", "superseded"] as const;
+
+function validateActionsListPayload(payload: unknown): string | null {
+  const userError = validateDreamUserPayload(payload);
+  if (userError) return userError;
+  const p = payload as { limit?: unknown; status?: unknown; kind?: unknown; all?: unknown };
+  if (p.limit !== undefined && (!Number.isSafeInteger(p.limit) || (p.limit as number) < 1 || (p.limit as number) > 50)) {
+    return "limit must be a safe integer within 1-50";
+  }
+  if (p.status !== undefined && !MEMORY_ACTION_STATES.includes(p.status as typeof MEMORY_ACTION_STATES[number])) {
+    return "status must be a valid action state";
+  }
+  if (p.kind !== undefined && (typeof p.kind !== "string" || p.kind.length < 1 || p.kind.length > 64)) {
+    return "kind must be a string of 1-64 characters";
+  }
+  if (p.all !== undefined && typeof p.all !== "boolean") return "all must be a boolean";
+  return null;
+}
+
+function validateActionsDismissPayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const userIdError = payloadRequiredString(p, "userId");
+  if (userIdError) return userIdError;
+  if ((p.userId as string).length > PRINCIPAL_ID_MAX) return `userId exceeds ${PRINCIPAL_ID_MAX} characters`;
+  const actionError = payloadRequiredString(p, "actionId");
+  if (actionError) return actionError;
+  if ((p.actionId as string).length > ACTION_ID_MAX) return `actionId exceeds ${ACTION_ID_MAX} characters`;
+  return null;
+}
+
 function validateEmbedPayload(payload: unknown): string | null {
   const p = payload as Record<string, unknown>;
   if (!Array.isArray(p.texts) || p.texts.length < 1 || p.texts.length > 100 || p.texts.some((v) => typeof v !== "string" || v.length > 8192)) {
@@ -404,6 +434,8 @@ const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "private.lifecycleObserve": validateLifecycleObservePayload,
   "private.dreamQuestions.list": validateDreamListPayload,
   "private.dreamQuestions.dismiss": validateDreamDismissPayload,
+  "private.actions.list": validateActionsListPayload,
+  "private.actions.dismiss": validateActionsDismissPayload,
   "sleep.start": acceptAnyPayload,
   "sleep.status": acceptAnyPayload,
   "sleep.resume": acceptAnyPayload,

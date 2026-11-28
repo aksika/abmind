@@ -201,11 +201,11 @@ export class SleepDataAccess {
   getContradictionEvidence(
     userId: string,
     sinceTs: number,
-  ): Array<{ id: number; content: string; memory_type: string; revision: number }> {
-    let rows: Array<{ id: number; content: string; memory_type: string; revision: number; created_at: number; updated_at: number }>;
+  ): Array<{ id: number; content: string; memory_type: string; revision: number; authority: string }> {
+    let rows: Array<{ id: number; content: string; memory_type: string; revision: number; authority: string; created_at: number; updated_at: number }>;
     try {
       rows = this.db.prepare(
-        `SELECT id, content, memory_type, revision, created_at, updated_at
+        `SELECT id, content, memory_type, revision, authority, created_at, updated_at
          FROM long_term_memories
          WHERE user_id = ? AND ${durableEligibilitySql()} AND memory_type != 'observation'
            AND (created_at >= ? OR updated_at >= ?)
@@ -312,6 +312,28 @@ export class SleepDataAccess {
     limit = 20,
   ): Array<{ id: number; role: string; content: string }> {
     const bounded = Math.max(1, Math.min(20, Math.floor(limit)));
+    try {
+      const rows = this.db.prepare(
+        `SELECT id, role, content FROM messages
+         WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
+           AND ${CONVERSATION_SESSION_SQL}
+         ORDER BY id ASC LIMIT ?`,
+      ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
+      return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
+    } catch {
+      return [];
+    }
+  }
+
+  /** #1925: the run's owner conversation window for open-loop review, both
+   *  roles, oldest first and bounded. Same conversational-session filter and
+   *  forget suppression as extraction/answer evidence. */
+  getOpenLoopWindowMessages(
+    userId: string,
+    afterTs: number,
+    limit = 60,
+  ): Array<{ id: number; role: string; content: string }> {
+    const bounded = Math.max(1, Math.min(60, Math.floor(limit)));
     try {
       const rows = this.db.prepare(
         `SELECT id, role, content FROM messages

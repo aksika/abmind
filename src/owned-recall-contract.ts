@@ -163,6 +163,8 @@ export interface OwnedRecallPacket {
   readonly contextRejected?: readonly string[];
   /** #1965: offered question id in this packet; diagnostics only. */
   readonly dreamQuestionId?: string;
+  /** #1925: offered open-loop action id in this packet; diagnostics only. */
+  readonly actionId?: string;
 }
 
 /** Complete-ref key: loss of any identity component breaks the key. */

@@ -51,6 +51,7 @@ describe("sleepStepDeadlineMs (#1611 policy table)", () => {
       retrospective: 600_000,
       "extract-memories": 600_000,
       "contradiction-and-graph": 300_000,
+      "open-loops": 300_000,
       "retro-derive": 300_000,
       "skill-review": 300_000,
       consolidation: 300_000,

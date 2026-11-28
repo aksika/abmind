@@ -9,6 +9,9 @@ import type {
   DreamQuestionStatus, DreamQuestionWireProjection,
   ListResult, DismissResult,
 } from "./dream-question-store.js";
+import type {
+  MemoryActionDismissResult, MemoryActionProjection, MemoryActionState,
+} from "./memory-action-store.js";
 import type { InstantStoreParams, InstantStoreResult, PrivateMutationSafety, ReclassifyPrivateMemoryInputV1, MergePrivateMemoriesInputV1, EditPrivateMemoryInputV1, PrivateMutationStatusV1, CascadeDeletePrivateMessagesInputV1, CascadeDeleteResultV1 } from "./mem-types.js";
 import type { OwnedRecallRequest, OwnedRecallPacket } from "./owned-recall-contract.js";
 import type { ObservationInput, ObservationReceipt } from "./host-integration/observations.js";
@@ -43,6 +46,7 @@ export const ERROR_MESSAGE_MAX = 512;
 export const CONTEXT_SESSION_ID_MAX = 128;
 export const CONTEXT_ORIGIN_MAX = 256;
 export const QUESTION_ID_MAX = 128;
+export const ACTION_ID_MAX = 128;
 
 // ── Current conflict shapes (#1372) ─────────────────────────────────────────
 
@@ -260,6 +264,16 @@ export interface AbmindMethodMap {
     input: { userId: string; questionId: string };
     output: DismissResult;
   };
+  // #1925: owner-scoped open-loop actions. Loop transitions come from the
+  // gated sleep step; these surfaces only list and dismiss.
+  "private.actions.list": {
+    input: { userId: string; status?: MemoryActionState; kind?: string; limit?: number; all?: boolean };
+    output: { actions: MemoryActionProjection[] };
+  };
+  "private.actions.dismiss": {
+    input: { userId: string; actionId: string };
+    output: MemoryActionDismissResult;
+  };
 
   // ── Sleep service (#1381) ──────────────────────────────────────────────────
   "sleep.start": {
@@ -453,6 +467,8 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   "private.lifecycleObserve": { domain: "private", mutation: "read", maxInputBytes: 32768, maxOutputBytes: 2048 },
   "private.dreamQuestions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
   "private.dreamQuestions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
+  "private.actions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
+  "private.actions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
 
   // ── Sleep service (#1381, system domain with capability gates) ─────────────
   "sleep.start": { domain: "system", mutation: "mutate", capability: "sleep_start", maxInputBytes: 2048, maxOutputBytes: 2048 },
@@ -525,4 +541,6 @@ export type ModelContextInput = AbmindMethodMap["private.modelContext"]["input"]
 export type ModelContextOutput = AbmindMethodMap["private.modelContext"]["output"];
 export type DreamQuestionsListInput = AbmindMethodMap["private.dreamQuestions.list"]["input"];
 export type DreamQuestionsDismissInput = AbmindMethodMap["private.dreamQuestions.dismiss"]["input"];
+export type MemoryActionsListInput = AbmindMethodMap["private.actions.list"]["input"];
+export type MemoryActionsDismissInput = AbmindMethodMap["private.actions.dismiss"]["input"];
 

@@ -686,6 +686,7 @@ describe("#175/#1353 sleep orchestrator integration", () => {
           return "Retrospective appended.";
         }
         if (request.prompt.includes("Clarification Questions")) return "NO_CONTRADICTIONS\nNO_RELATIONS\nNO_QUESTIONS\n";
+        if (request.prompt.includes("Open Loops")) return "NO_LOOP_CHANGES\n";
         if (request.prompt.includes("Post-Retro Derivation")) return "No promotions\nNo knowledge changes.";
         if (request.prompt.includes("Adjust relevance scores")) return "0 boosts and 0 demotes";
         if (request.prompt.includes("Three metadata tasks")) return "(none)\n(none)\n(none)\n0 tagged, 0 merged, 0 emotion contexts.";

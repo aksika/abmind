@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { logInfo } from "./mem-logger.js";
 import { requireNativeDep } from "../cli/lib/native-dep.js";
 import { PERSONAL_SCHEMA_SQL } from "./personal-schema.js";
+import { MEMORY_ACTION_SCHEMA_SQL } from "./memory-action-schema.js";
 
 let _Database: typeof BetterSqlite3 | null = null;
 function getDatabase(): typeof BetterSqlite3 {
@@ -267,6 +268,7 @@ const BASE_MEMORY_DB_SCHEMA_SQL = `
 
 export const MEMORY_DB_SCHEMA_SQL = `${BASE_MEMORY_DB_SCHEMA_SQL}
 ${PERSONAL_SCHEMA_SQL}
+${MEMORY_ACTION_SCHEMA_SQL}
 `;
 
 function ensureSchema(db: BetterSqlite3.Database): void {

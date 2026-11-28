@@ -38,6 +38,7 @@ if not HERMES_DIR.is_dir():
 
 REAL = os.environ.get("ABMIND_E2E_BRIDGE", "stub").strip().lower() == "real"
 PRINCIPAL = os.environ.get("ABMIND_E2E_PRINCIPAL", "u1") or "u1"
+LOOP_INTENTION = "revisit the sidecar installer after the migration"
 
 TMP = Path(tempfile.mkdtemp(prefix="abmind-hermes-contract-"))
 os.environ["HERMES_HOME"] = str(TMP / "hermes-home")
@@ -170,6 +171,15 @@ def main():
               "Dreamy — memory maintenance" in offered_text
               and "Which city do you live in now: Munich or Berlin?" in offered_text,
               offered_text[:200])
+
+    # #1925: the same owner packet carries an eligible open loop. The provider
+    # adds no delivery code; the stub echoes the core's section shape.
+    if os.environ.get("ABMIND_E2E_OFFER_LOOP") == "1":
+        offered_loop_text = manager.prefetch_all("offer-loop turn", session_id="sess-1")
+        check("offered loop reaches prefetch context",
+              "[Open loop — follow-up]" in offered_loop_text
+              and LOOP_INTENTION in offered_loop_text,
+              offered_loop_text[:240])
 
     # The tool store/recall round trip doubles as the marker for recall text.
     marker = "e2e marker hermes bridge lane alpha"

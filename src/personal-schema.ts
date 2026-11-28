@@ -304,7 +304,7 @@ export function seedPersonalReadiness(db: Database.Database, dataDir?: string): 
   } catch { /* ignore */ }
   // A missing readiness row is never proof that a populated new-model store
   // or on-disk projection is a fresh installation.
-  for (const table of ["short_term_memories", "long_term_memories", "long_term_revisions", "personal_grouping_ledger", "forget_markers", "forget_operations"]) {
+  for (const table of ["short_term_memories", "long_term_memories", "long_term_revisions", "personal_grouping_ledger", "forget_markers", "forget_operations", "memory_actions", "memory_action_refs"]) {
     if (db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) hasLegacy = true;
   }
   if (dataDir) {

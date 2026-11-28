@@ -72,6 +72,7 @@ import {
 import type { ProposalApplyContext, ProposalOp, ProposalSnapshot } from "./proposals.js";
 import { checkStepCompletion, checkPrerequisite } from "./completion-checks.js";
 import { DreamQuestionStore } from "../dream-question-store.js";
+import { MemoryActionStore } from "../memory-action-store.js";
 import { loadIdentityBlock } from "./identity-block.js";
 import { REVIEW_STEP_NAME, runReviewRepairStep } from "./step13.js";
 import type { Step13Extras } from "./step13.js";
@@ -239,6 +240,7 @@ export async function runStepUnit(stepName: string, ctx: StepUnitContext): Promi
     case "daily-summary": return runDailySummaryStep(ctx);
     case "extract-memories": return runExtractMemoriesStep(ctx);
     case "contradiction-and-graph": return runContradictionStep(ctx);
+    case "open-loops": return runOpenLoopsStep(ctx);
     case "rem-synthesis": return runRemStep(ctx);
     case "retrospective": return runRetrospectiveStep(ctx);
     case "skill-review": return runSkillReviewStep(ctx);
@@ -544,6 +546,79 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
     return null;
   } catch (err) {
     logWarn(TAG, `[SLEEP] contradiction-and-graph var prep failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { kind: "skipped" };
+  }
+}
+
+async function prepareOpenLoops(ctx: StepUnitContext): Promise<StepUnitOutcome | null> {
+  const { stepName, now, sleepData, primaryUserId, runStartedAt, scratch } = ctx;
+  scratch.proposal = null;
+  try {
+    const memDb = getMemoryDb(ctx.memory);
+    if (!memDb) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — memory database unavailable`);
+      return { kind: "skipped" };
+    }
+    const store = new MemoryActionStore(memDb, { now });
+    const active = store.listActive(primaryUserId);
+    const watermark = sleepData.getExtractionWatermark(primaryUserId);
+    const window = sleepData.getOpenLoopWindowMessages(primaryUserId, watermark, 60);
+    if (active.length === 0 && window.length === 0) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — no active loops and no owner messages`);
+      return { kind: "skipped" };
+    }
+
+    const snapshot = emptySnapshot(ctx.runId, stepName, primaryUserId,
+      ["loop_open", "loop_eligible", "loop_resolve", "loop_dismiss", "loop_supersede"]);
+    const shownMessages = new Set<number>();
+    for (const message of window) {
+      const excerpt = redactSecrets(message.content).slice(0, 300);
+      snapshot.sources.set(message.id, excerpt.slice(0, 200));
+      shownMessages.add(message.id);
+    }
+
+    // Offered loops need their post-offer messages inside the shown window;
+    // otherwise they stay untouched this run rather than being judged on
+    // evidence the model cannot see.
+    const loopLines: string[] = [];
+    for (const loop of active) {
+      if (loop.state === "offered" && loop.offeredAt !== null) {
+        const afterOffer = sleepData.getOpenLoopWindowMessages(primaryUserId, loop.offeredAt, 60);
+        if (afterOffer.length > 0 && !afterOffer.some((message) => shownMessages.has(message.id))) continue;
+      }
+      loopLines.push(`[loop=${loop.id}] (${loop.state}, offered ${loop.offerCount}x) ${loop.text} | when: ${loop.condition ?? ""}`);
+      snapshot.loops.set(loop.id, {
+        state: loop.state,
+        offeredAt: loop.offeredAt,
+        offerCount: loop.offerCount,
+      });
+    }
+
+    const closed = store.listRecentlyClosed(primaryUserId);
+    scratch.vars.ACTIVE_LOOPS = loopLines.length > 0
+      ? loopLines.join("\n")
+      : "No active loops.";
+    scratch.vars.RECENTLY_CLOSED_LOOPS = closed.length > 0
+      ? closed.map((loop) => `[closed=${loop.id}] (${loop.state}) ${loop.text}`).join("\n")
+      : "No recently closed loops.";
+    scratch.vars.LOOP_WINDOW = window.length > 0
+      ? window.map((message) => `[msg=${message.id}] [${message.role}] ${redactSecrets(message.content).slice(0, 300)}`).join("\n")
+      : "No owner messages in the run window.";
+
+    const newRows = sleepData.getContradictionEvidence(primaryUserId, runStartedAt);
+    for (const row of newRows) {
+      snapshot.shown.set(row.id, row.revision);
+      snapshot.durableAuthorities.set(row.id, row.authority);
+    }
+    scratch.vars.LOOP_DURABLES = newRows.length > 0
+      ? newRows.map((row) => `[id=${row.id}] (${row.memory_type}, ${row.authority}) ${row.content.slice(0, 500)}`).join("\n")
+      : "No durables created or revised this run.";
+    scratch.vars.IDENTITY_BLOCK = await loadIdentityBlock(primaryUserId);
+
+    scratch.proposal = snapshot;
+    return null;
+  } catch (err) {
+    logWarn(TAG, `[SLEEP] ${stepName} var prep failed: ${err instanceof Error ? err.message : String(err)}`);
     return { kind: "skipped" };
   }
 }
@@ -920,6 +995,10 @@ async function dispatchPromptStep(ctx: StepUnitContext, hooks: PromptStepHooks =
 
 async function runContradictionStep(ctx: StepUnitContext): Promise<StepUnitOutcome> {
   return dispatchPromptStep(ctx, { prepare: prepareContradiction, finishResponse: finishContradiction });
+}
+
+async function runOpenLoopsStep(ctx: StepUnitContext): Promise<StepUnitOutcome> {
+  return dispatchPromptStep(ctx, { prepare: prepareOpenLoops });
 }
 
 async function runRemStep(ctx: StepUnitContext): Promise<StepUnitOutcome> {

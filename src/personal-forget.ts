@@ -240,6 +240,59 @@ export function enforceForgetMarkers(db: Database.Database, owner: string): void
     db.prepare("UPDATE short_term_memories SET source_message_ids = ?, evidence_excerpts = ?, topic = 'redacted discussion', outcomes = NULL, unresolved = NULL, updated_at = ? WHERE id = ? AND user_id = ?")
       .run(JSON.stringify(ids.filter(id => typeof id === "number" && !rawIds.has(id))), JSON.stringify(kept), Date.now(), row.id, owner);
   }
+  // #1925: actions never survive their forgotten sources. Text that matches a
+  // marker digest is redacted too, since the action row keeps its own copy.
+  // Refs and the dedupe key hold no content and are retained.
+  try {
+    const actions = db.prepare(
+      "SELECT id, state, text, condition, rationale, eligible_reason FROM memory_actions WHERE user_id = ?",
+    ).all(owner) as Array<{
+      id: string; state: string; text: string; condition: string | null;
+      rationale: string | null; eligible_reason: string | null;
+    }>;
+    if (actions.length > 0) {
+      const actionRefs = db.prepare(
+        "SELECT action_id, ref_kind, ref_id FROM memory_action_refs WHERE user_id = ?",
+      ).all(owner) as Array<{ action_id: string; ref_kind: string; ref_id: number }>;
+      const refsByAction = new Map<string, Array<{ ref_kind: string; ref_id: number }>>();
+      for (const ref of actionRefs) {
+        const list = refsByAction.get(ref.action_id) ?? [];
+        list.push(ref);
+        refsByAction.set(ref.action_id, list);
+      }
+      const now = Date.now();
+      for (const action of actions) {
+        const refs = refsByAction.get(action.id) ?? [];
+        const forgottenRef = refs.some((ref) => {
+          if (ref.ref_kind === "raw") return rawIds.has(ref.ref_id);
+          if (ref.ref_kind === "durable") return durableIds.has(ref.ref_id);
+          if (ref.ref_kind === "episode") return episodeIds.has(ref.ref_id);
+          return false;
+        });
+        const forgottenText = [action.text, action.condition, action.rationale, action.eligible_reason]
+          .some((value) => value !== null && [...candidateForgetDigests(db, owner, value)].some((digest) => digests.has(digest)));
+        if (!forgottenRef && !forgottenText) continue;
+        const terminal = action.state === "resolved" || action.state === "dismissed" || action.state === "superseded";
+        if (terminal) {
+          db.prepare(
+            `UPDATE memory_actions
+             SET text = '[forgotten]', condition = '[forgotten]', rationale = '[forgotten]',
+                 eligible_reason = '[forgotten]', payload = '{}', updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+          ).run(now, action.id, owner);
+        } else {
+          db.prepare(
+            `UPDATE memory_actions
+             SET text = '[forgotten]', condition = '[forgotten]', rationale = '[forgotten]',
+                 eligible_reason = '[forgotten]', payload = '{}', state = 'dismissed',
+                 close_reason = 'forgotten', closed_at = ?, updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+          ).run(now, now, action.id, owner);
+        }
+      }
+    }
+  } catch { /* pre-migration shape: no action tables to redact */ }
+
   for (const id of rawIds) db.prepare("DELETE FROM messages WHERE id = ? AND user_id = ?").run(id, owner);
   // Cumulative artifacts lack per-fact lineage. Invalidate the owner's
   // projection rather than retain a paraphrased payload.

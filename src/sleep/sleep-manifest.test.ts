@@ -25,10 +25,15 @@ const hereDir = dirname(fileURLToPath(import.meta.url));
 const promptsSrc = join(hereDir, "..", "..", "templates", "prompts", "sleep");
 const manifestSrc = join(hereDir, "..", "..", "templates", "config", "sleep.json");
 
-const SHIPPED_ORDER = readdirSync(promptsSrc)
-  .filter(f => /^\d{2}-.*\.md$/.test(f))
-  .sort()
-  .map(f => f.replace(/^\d{2}-/, "").replace(/\.md$/, ""));
+// #1925: open-loops is declared immediately after contradiction-and-graph so
+// step-04 durables are visible; prompt numbering therefore does not define
+// execution order.
+const SHIPPED_ORDER = [
+  "gc-noise", "daily-summary", "retrospective", "extract-memories",
+  "contradiction-and-graph", "open-loops", "retro-derive",
+  "skill-review", "consolidation", "rem-synthesis", "review-and-repair",
+];
+const SHIPPED_PROMPTS = readdirSync(promptsSrc).filter(f => /^\d{2}-.*\.md$/.test(f));
 
 describe("sleep-manifest", () => {
   let tmpHome: string;
@@ -88,10 +93,14 @@ describe("sleep-manifest", () => {
     };
   }
 
-  it("order invariant: manifest order equals the shipped 01…12 prompt order", () => {
+  it("order invariant: manifest order equals the declared shipped order", () => {
     writeShippedManifest();
     const names = loadSleepManifest().map(s => s.name);
     expect(names).toEqual(SHIPPED_ORDER);
+    // Every shipped numbered prompt is declared even though the numeric
+    // prefix no longer defines execution order.
+    const declared = new Set(loadSleepManifest().map(s => s.prompt));
+    for (const prompt of SHIPPED_PROMPTS) expect(declared.has(prompt), prompt).toBe(true);
   });
 
   it("the in-code default manifest preserves the same order and membership", () => {
@@ -106,7 +115,7 @@ describe("sleep-manifest", () => {
     const cases: Array<{ level: Level; curation: boolean; expected: string[] }> = [
       { level: "budget", curation: false, expected: ["gc-noise", "daily-summary", "extract-memories", "review-and-repair"] },
       { level: "budget", curation: true, expected: ["gc-noise", "daily-summary", "retrospective", "extract-memories", "retro-derive", "review-and-repair"] },
-      { level: "normal", curation: false, expected: ["gc-noise", "daily-summary", "retrospective", "extract-memories", "contradiction-and-graph", "retro-derive", "consolidation", "review-and-repair"] },
+      { level: "normal", curation: false, expected: ["gc-noise", "daily-summary", "retrospective", "extract-memories", "contradiction-and-graph", "open-loops", "retro-derive", "consolidation", "review-and-repair"] },
       { level: "normal", curation: true, expected: all },
       { level: "ultimate", curation: false, expected: all },
       { level: "ultimate", curation: true, expected: all },
@@ -119,10 +128,10 @@ describe("sleep-manifest", () => {
 
   it("eligibility gate rows: each gate excludes exactly its step(s)", () => {
     writeShippedManifest();
-    // Base resolution: normal non-curation = 8, normal curation = 10.
+    // Base resolution: normal non-curation = 9, normal curation = 11.
     const rows: Array<{ name: string; context: SleepEligibilityContext; excluded: string[]; baseCount: number }> = [
-      { name: "no short messages", context: baseContext({ hasShortMessages: false }), excluded: ["gc-noise"], baseCount: 8 },
-      { name: "few durable memories (curation)", context: baseContext({ isCurationDay: true, durableMemoryCount: 9 }), excluded: ["rem-synthesis"], baseCount: 10 },
+      { name: "no short messages", context: baseContext({ hasShortMessages: false }), excluded: ["gc-noise"], baseCount: 9 },
+      { name: "few durable memories (curation)", context: baseContext({ isCurationDay: true, durableMemoryCount: 9 }), excluded: ["rem-synthesis"], baseCount: 11 },
     ];
     for (const row of rows) {
       const got = eligibleNames(row.context);

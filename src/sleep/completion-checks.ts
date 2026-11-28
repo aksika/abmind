@@ -141,6 +141,17 @@ export function checkStepCompletion(ev: CompletionEvidence): CompletionVerdict {
         [],
       );
     }
+    case "open-loops": {
+      // #1925: any applied/refused transition is evidence the response engaged
+      // the contract; an explicit no-change marker is the quiet outcome.
+      if (ev.receipts.length > 0) return { status: "pass" };
+      if (/NO_LOOP_CHANGES/i.test(ev.response)) return { status: "pass" };
+      return correct(
+        "open-loops applied nothing and stated no explicit no-op: emit loop proposals or NO_LOOP_CHANGES",
+        ev.snapshot,
+        ev.receipts,
+      );
+    }
     case "retro-derive":
       return checkFencedFormat(ev.stepName, ev,
         [/no knowledge changes/i, /\babsent\b/i]);

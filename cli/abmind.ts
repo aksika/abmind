@@ -122,6 +122,7 @@ const DISPATCH: readonly Entry[] = [
   { name: "operational",     file: "abmind-operational.js",   help: "Operational memory: draft, recall, promote, reject, revise, retire, history" },
   { name: "personal",        file: "abmind-personal.js",      help: "Personal lifecycle: status, inspect, explain, recall, belief, correct, scope, forget" },
   { name: "questions",       file: "abmind-questions.js",     help: "List or dismiss the owner's Dreamy questions" },
+  { name: "actions",         file: "abmind-actions.js",       help: "List or dismiss the owner's open-loop actions" },
   { name: "service",         file: "abmind-service.js",       help: "DEPRECATED — use 'abmind start|stop|restart'" },
   { name: "mcp",             file: "abmind-mcp.js",           help: "Start MCP server (stdio)" },
   { name: "migrate-openclaw", file: "abmind-migrate-openclaw.js", help: "Import OpenClaw session transcripts (.jsonl)" },

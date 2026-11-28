@@ -6,6 +6,8 @@ import type {
   ServiceCallContext,
   DreamQuestionsListInput,
   DreamQuestionsDismissInput,
+  MemoryActionsListInput,
+  MemoryActionsDismissInput,
 } from "./abmind-protocol.js";
 import { errorBodyV1, METHOD_REGISTRY } from "./abmind-protocol.js";
 import type {
@@ -25,6 +27,11 @@ import type {
   ListResult,
   DismissResult,
 } from "./dream-question-store.js";
+import { MemoryActionStore } from "./memory-action-store.js";
+import type {
+  MemoryActionDismissResult,
+  MemoryActionProjection,
+} from "./memory-action-store.js";
 import type { ServiceDispatchDeps } from "./abmind-service.js";
 import { logDebug, logInfo } from "./mem-logger.js";
 import { buildSessionStartContext } from "./session-context.js";
@@ -400,6 +407,34 @@ export function dispatchDreamDismiss(
   return requireDreamStore(manager).dismiss(input.userId, input.questionId);
 }
 
+function requireActionStore(manager: MemoryManager): MemoryActionStore {
+  const db = getMemoryDb(manager);
+  if (!db) {
+    throw new PrivateMutationError(errorBodyV1("unavailable", "Memory is not initialized", "pre_dispatch"));
+  }
+  return new MemoryActionStore(db);
+}
+
+/** #1925: owner-scoped open-loop lists. Active by default; `all` includes
+ *  terminal rows. The store fences by user_id and caps the limit. */
+export function dispatchMemoryActionsList(
+  manager: MemoryManager,
+  input: MemoryActionsListInput,
+): { actions: MemoryActionProjection[] } {
+  const store = requireActionStore(manager);
+  const actions = input.all === true
+    ? store.listAll(input.userId, input.limit, input.kind)
+    : store.list(input.userId, input.status, input.limit, input.kind);
+  return { actions };
+}
+
+export function dispatchMemoryActionsDismiss(
+  manager: MemoryManager,
+  input: MemoryActionsDismissInput,
+): MemoryActionDismissResult {
+  return requireActionStore(manager).dismiss(input.userId, input.actionId);
+}
+
 // ── Typed handler table (#1885) ────────────────────────────────────────────
 // The service dispatches through this table instead of a per-method switch.
 // The method subset is declared explicitly: registry `domain` cannot define
@@ -424,7 +459,9 @@ export type MemoryHandlerMethod =
   | "private.getCoreKnowledge"
   | "private.modelContext"
   | "private.dreamQuestions.list"
-  | "private.dreamQuestions.dismiss";
+  | "private.dreamQuestions.dismiss"
+  | "private.actions.list"
+  | "private.actions.dismiss";
 
 export const MEMORY_HANDLERS: {
   [K in MemoryHandlerMethod]: (
@@ -450,6 +487,8 @@ export const MEMORY_HANDLERS: {
   "private.modelContext": (deps, input) => dispatchModelContext(deps.manager, input),
   "private.dreamQuestions.list": (deps, input) => dispatchDreamList(deps.manager, input),
   "private.dreamQuestions.dismiss": (deps, input) => dispatchDreamDismiss(deps.manager, input),
+  "private.actions.list": (deps, input) => dispatchMemoryActionsList(deps.manager, input),
+  "private.actions.dismiss": (deps, input) => dispatchMemoryActionsDismiss(deps.manager, input),
 };
 
 // Compile-time proof that the subset lists real methods (a typo fails here,

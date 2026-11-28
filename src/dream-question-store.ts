@@ -83,8 +83,9 @@ export interface AskedDreamQuestion {
 
 export type CloseAnsweredResult = { status: "resolved" | "not_found" | "not_asked" };
 
-/** `_meta` boundary written at every non-cancelled sleep settlement. One
- *  question per sleep cycle per owner is enforced against this instant. */
+/** Shared maintenance boundary written at every non-cancelled sleep
+ *  settlement. Dreamy questions and open-loop offers both compare against this
+ *  instant so one cycle carries at most one maintenance item. */
 export const DREAM_QUESTION_CYCLE_META_KEY = "dream_questions_cycle_ts";
 
 /** Offering a question extends its expiry to at least two sleeps (3 days). */
@@ -213,35 +214,46 @@ export class DreamQuestionStore {
    */
   offer(userId: string, packetId: string, now = this.now()): OfferedDreamQuestion | null {
     const offer = this.db.transaction((): OfferedDreamQuestion | null => {
-      this.reconcileUser(userId, now);
       const boundary = metaGetInt(this.db, DREAM_QUESTION_CYCLE_META_KEY);
-      if (boundary !== null) {
-        const alreadyAsked = this.db.prepare(
-          `SELECT 1 FROM dream_questions
-           WHERE user_id = ? AND asked_at IS NOT NULL AND asked_at >= ?
-           LIMIT 1`,
-        ).get(userId, boundary);
-        if (alreadyAsked) return null;
-      }
-
-      const row = this.db.prepare(
-        `SELECT id, question, expires_at FROM dream_questions
-         WHERE user_id = ? AND status = 'pending'
-         ORDER BY created_at ASC, id ASC
-         LIMIT 1`,
-      ).get(userId) as { id: string; question: string; expires_at: number } | undefined;
-      if (!row) return null;
-
-      const expiresAt = Math.max(row.expires_at, now + OFFER_EXPIRY_EXTENSION_MS);
-      const updated = this.db.prepare(
-        `UPDATE dream_questions
-         SET status = 'asked', asked_at = ?, delivery_key = ?, expires_at = ?
-         WHERE id = ? AND user_id = ? AND status = 'pending'`,
-      ).run(now, `packet:${packetId}`, expiresAt, row.id, userId);
-      if (updated.changes !== 1) return null;
-      return { id: row.id, question: row.question };
+      if (boundary !== null && this.hasAskedSince(userId, boundary)) return null;
+      return this.offerInTransaction(userId, packetId, now);
     });
     return offer.immediate();
+  }
+
+  /** Cycle-boundary predicate shared by the standalone offer and the combined
+   *  maintenance composer. */
+  hasAskedSince(userId: string, boundary: number): boolean {
+    return Boolean(this.db.prepare(
+      `SELECT 1 FROM dream_questions
+       WHERE user_id = ? AND asked_at IS NOT NULL AND asked_at >= ?
+       LIMIT 1`,
+    ).get(userId, boundary));
+  }
+
+  /**
+   * Throttle-free `pending -> asked` CAS. The caller owns the transaction; the
+   * maintenance composer runs it together with the loop offer under one
+   * boundary so a cycle can never carry both maintenance items.
+   */
+  offerInTransaction(userId: string, packetId: string, now = this.now()): OfferedDreamQuestion | null {
+    this.reconcileUser(userId, now);
+    const row = this.db.prepare(
+      `SELECT id, question, expires_at FROM dream_questions
+       WHERE user_id = ? AND status = 'pending'
+       ORDER BY created_at ASC, id ASC
+       LIMIT 1`,
+    ).get(userId) as { id: string; question: string; expires_at: number } | undefined;
+    if (!row) return null;
+
+    const expiresAt = Math.max(row.expires_at, now + OFFER_EXPIRY_EXTENSION_MS);
+    const updated = this.db.prepare(
+      `UPDATE dream_questions
+       SET status = 'asked', asked_at = ?, delivery_key = ?, expires_at = ?
+       WHERE id = ? AND user_id = ? AND status = 'pending'`,
+    ).run(now, `packet:${packetId}`, expiresAt, row.id, userId);
+    if (updated.changes !== 1) return null;
+    return { id: row.id, question: row.question };
   }
 
   /** Owner-scoped asked rows for step-05 resolution, oldest first. Reconciles

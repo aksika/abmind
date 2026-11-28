@@ -338,6 +338,9 @@ export function createBackup(db: Database.Database, memoryDir: string, passphras
   const forgetRing = safeAll("forget_key_ring");
   const forgetOps = safeAll("forget_operations");
   const groupingLedger = safeAll("personal_grouping_ledger");
+  // #1925: generic memory actions. Refs restore after their parent actions.
+  const memoryActions = safeAll("memory_actions");
+  const memoryActionRefs = safeAll("memory_action_refs");
   const schemaVersion = 19; // current schema version (#1939 stage 3: legacy tables dropped from the shape)
 
   // Export .md files (full mode: walk all subdirs except excluded)
@@ -376,6 +379,8 @@ export function createBackup(db: Database.Database, memoryDir: string, passphras
       forget_key_ring: forgetRing,
       forget_operations: forgetOps,
       personal_grouping_ledger: groupingLedger,
+      memory_actions: memoryActions,
+      memory_action_refs: memoryActionRefs,
     },
     files: mdFiles,
     keyVerify,
@@ -492,6 +497,7 @@ export function restoreBackup(db: Database.Database, memoryDir: string, passphra
       short_term_memories?: any[]; long_term_memories?: any[]; long_term_revisions?: any[];
       personal_model_state?: any[]; forget_markers?: any[]; forget_key_ring?: any[]; forget_operations?: any[];
       personal_grouping_ledger?: any[];
+      memory_actions?: any[]; memory_action_refs?: any[];
     };
     files: Array<{ path: string; content: string }>;
     keyVerify?: string | null;
@@ -688,6 +694,8 @@ export function restoreBackup(db: Database.Database, memoryDir: string, passphra
     const personalTx = db.transaction(() => {
       if (mode === "replace") {
         // Order matters under foreign_keys=ON: dependents before parents.
+        db.exec("DELETE FROM memory_action_refs");
+        db.exec("DELETE FROM memory_actions");
         db.exec("DELETE FROM personal_grouping_ledger");
         db.exec("DELETE FROM long_term_revisions");
         db.exec("DELETE FROM long_term_memories");
@@ -728,6 +736,12 @@ export function restoreBackup(db: Database.Database, memoryDir: string, passphra
         ["id","memory_id","user_id","revision","content","content_original","authority","applicability_scope","valid_from","valid_to","supersedes_id","provenance","evidence","classification","created_at"],
         data.tables.long_term_revisions ?? []);
       restoreTable("personal_grouping_ledger", ["user_id","grouping_hash","episode_id","created_at"], data.tables.personal_grouping_ledger ?? []);
+      restoreTable("memory_actions",
+        ["id","user_id","kind","state","authority","text","condition","rationale","payload","classification","dedupe_key","source_run_id","source_step","eligible_reason","offer_count","delivery_key","superseded_by","close_reason","created_at","updated_at","checked_at","eligible_at","offered_at","closed_at"],
+        data.tables.memory_actions ?? []);
+      restoreTable("memory_action_refs",
+        ["action_id","user_id","ref_kind","ref_id","role"],
+        data.tables.memory_action_refs ?? []);
       // Forget markers: union of live + backup (replace never regresses).
       const markerStmt = db.prepare("INSERT OR IGNORE INTO forget_markers (owner, record_kind, record_id, episode_id, lineage, digest, key_generation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
       for (const m of backupMarkers) {

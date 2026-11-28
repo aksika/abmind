@@ -19,6 +19,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type Database from "better-sqlite3";
 import { ensurePersonalSchema, ensureRecallProjectionSchema, seedPersonalReadiness } from "./personal-schema.js";
+import { ensureMemoryActionSchema } from "./memory-action-schema.js";
 import { requireNativeDep } from "../cli/lib/native-dep.js";
 
 function ensureSemanticRevisionColumn(db: Database.Database): void {
@@ -417,6 +418,11 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // under a new chain position, idempotently, and write no rows.
   (db) => {
     ensureRecallProjectionSchema(db);
+  },
+  // #1925: generic memory-action store for open-loop continuity. Structural
+  // only; the fresh schema executes the same shared constant.
+  (db) => {
+    ensureMemoryActionSchema(db);
   },
 ];
 

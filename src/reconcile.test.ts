@@ -74,6 +74,33 @@ describe("reconcile", () => {
       expect(readFileSync(seeded, "utf-8")).toContain("review-and-repair");
     });
 
+    it("delivers the open-loops step and prompt to a home with the previous manifest", () => {
+      // Existing install: the previous shipped manifest and prompt set.
+      mkdirSync(join(home, "config"), { recursive: true });
+      mkdirSync(join(home, "prompts", "sleep"), { recursive: true });
+      writeFileSync(join(home, "config", "sleep.json"), JSON.stringify({
+        version: 1,
+        defaults: { timeoutSec: 300 },
+        steps: [{ name: "gc-noise", prompt: "01-gc-noise.md", runOn: ["normal"] }],
+      }));
+      writeFileSync(join(home, "prompts", "sleep", "01-gc-noise.md"), "# gc\n");
+
+      // Updated package ships the new step and prompt.
+      writeFileSync(join(templates, "config", "sleep.json"), JSON.stringify({
+        version: 1,
+        defaults: { timeoutSec: 300 },
+        steps: [
+          { name: "gc-noise", prompt: "01-gc-noise.md", runOn: ["normal"] },
+          { name: "open-loops", prompt: "07-open-loops.md", runOn: ["normal", "ultimate"] },
+        ],
+      }));
+      writeFileSync(join(templates, "prompts", "sleep", "07-open-loops.md"), "# Open Loops\n");
+
+      reconcile(templates, home);
+      expect(readFileSync(join(home, "config", "sleep.json"), "utf-8")).toContain("open-loops");
+      expect(readFileSync(join(home, "prompts", "sleep", "07-open-loops.md"), "utf-8")).toBe("# Open Loops\n");
+    });
+
     it("preserves operator edits to other user-owned config files", () => {
       reconcile(templates, home);
       const envFile = join(home, "config", ".env.memory");
