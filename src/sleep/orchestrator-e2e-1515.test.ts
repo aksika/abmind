@@ -149,10 +149,13 @@ describe("#1515 cross-repo lifecycle E2E", () => {
       expect(pending?.id).toBe(questionId);
 
       // 4. Simulated platform delivery: the abtars pipeline stores the
-      // composed text with the storage-only wake-up marker.
+      // composed text with the storage-only wake-up marker. #1963: use a
+      // realistic greeting length (> 200 chars with the marker) so the
+      // structured-output skip cannot silently drop the durable write.
+      const greeting = "Hello! How are you today? I hope you slept well. Yesterday we wrapped up the garden plans and set a reminder for the dentist on Thursday, and the weather looks clear for your walk this afternoon.";
       const stored = await client.privateMemory.recordMessage({
         userId: "master", sessionId: "master_A_01", role: "assistant",
-        content: `[WAKE-UP QUESTION id=${questionId}] Hello! How are you today?\n\nDreamy needs your help with one memory: Did you prefer the older or the newer living arrangement?`,
+        content: `[WAKE-UP QUESTION id=${questionId}] ${greeting}\n\nDreamy needs your help with one memory: Did you prefer the older or the newer living arrangement?`,
         timestamp: Date.now(),
       });
       expect(stored.id).toBeGreaterThan(0);

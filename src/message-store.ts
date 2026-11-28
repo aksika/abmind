@@ -54,8 +54,14 @@ export class MessageStore {
       // #505 Stage A: skip system/test messages that should never become memories
       if (/\[NO_REPLY\]|connection test/i.test(record.content)) return null;
 
-      // #517: skip tool output / structured data blobs (assistant only, >200 chars)
-      if (record.role === "assistant" && /^\s*[\[{]/.test(record.content) && record.content.length > 200) return null;
+      // #517: skip tool output / structured data blobs (assistant only, >200 chars).
+      // #1963: judge the delivered text, not the storage-only wake-up marker
+      // prefix; the marker itself starts with "[" and must not trip this skip.
+      // The stored row keeps the marker; readers strip it.
+      if (record.role === "assistant") {
+        const delivered = stripWakeUpQuestionMarker(record.content);
+        if (/^\s*[\[{]/.test(delivered) && delivered.length > 200) return null;
+      }
 
       if (SCANNED_ROLES.has(record.role)) {
         const scan = scanForInjection(record.content);
