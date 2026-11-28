@@ -1,6 +1,6 @@
 # Clarification Questions and Owner Answers
 
-${IDENTITY_BLOCK}
+Speakers: ${IDENTITY_BLOCK}
 
 Review today's new durable knowledge against existing eligible durables. This
 step may correct memory ONLY from the owner's own answers to a question this
@@ -54,6 +54,7 @@ Only ask when:
 - The conflict is real and material (affects facts about the user or their world).
 - Neither fact is obviously newer, more specific, or better evidenced.
 - You genuinely cannot resolve it (never pick one on a guess).
+- The Speakers line above does not already answer it (never ask the user who they are or what the assistant is called).
 
 For each question, output exactly:
 ```

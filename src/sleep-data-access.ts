@@ -31,6 +31,19 @@ function suppressed(db: Database.Database, owner: string, durableId: number): bo
   }
 }
 
+function messageSuppressed(db: Database.Database, owner: string, messageId: number): boolean {
+  try {
+    return isSuppressedByForget(db, owner, { messageId });
+  } catch {
+    return true; // fail closed, as for durables
+  }
+}
+
+/** Conversational sessions sleep reads as owner conversation: main (A) and
+ *  chat (C) sessions, plus session ids without the host type infix. Shared
+ *  by extraction input and the #1965 answer window. */
+const CONVERSATION_SESSION_SQL = `(session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id LIKE '%\\_C\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\')`;
+
 export class SleepDataAccess {
   constructor(
     private readonly db: Database.Database,
@@ -89,7 +102,7 @@ export class SleepDataAccess {
     const userFilter = userId ? " AND user_id = ?" : "";
     const params: unknown[] = userId ? [afterTs, userId] : [afterTs];
     return this.db.prepare(
-      `SELECT id, role, content, emotion_score, timestamp FROM messages WHERE timestamp > ?${userFilter} AND (session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id LIKE '%\\_C\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\') ORDER BY timestamp`,
+      `SELECT id, role, content, emotion_score, timestamp FROM messages WHERE timestamp > ?${userFilter} AND ${CONVERSATION_SESSION_SQL} ORDER BY timestamp`,
     ).all(...params) as Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number }>;
   }
 
@@ -289,8 +302,10 @@ export class SleepDataAccess {
     return rows.filter((r) => !suppressed(this.db, userId, r.id));
   }
 
-  /** #1965: owner messages after a question was asked, both roles, oldest
-   *  first and bounded. Used to find the owner's answer. */
+  /** #1965: owner conversation messages after a question was asked, both
+   *  roles, oldest first and bounded. Uses the same conversational-session
+   *  filter as extraction so delegated/sub-agent prompts never count as the
+   *  owner's answer; forget-suppressed messages are never rendered. */
   getQuestionMessages(
     userId: string,
     afterTs: number,
@@ -298,11 +313,13 @@ export class SleepDataAccess {
   ): Array<{ id: number; role: string; content: string }> {
     const bounded = Math.max(1, Math.min(20, Math.floor(limit)));
     try {
-      return this.db.prepare(
+      const rows = this.db.prepare(
         `SELECT id, role, content FROM messages
          WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
+           AND ${CONVERSATION_SESSION_SQL}
          ORDER BY id ASC LIMIT ?`,
       ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
+      return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
     } catch {
       return [];
     }

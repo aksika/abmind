@@ -430,6 +430,9 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
       const memoryB = byId.get(question.memoryBId);
       if (!memoryA || !memoryB) continue;
       const messages = sleepData.getQuestionMessages(primaryUserId, question.askedAt, 20);
+      // No owner message since the offer means no answer yet: the question
+      // stays asked (until expiry) without costing a step-05 turn.
+      if (!messages.some((message) => message.role === "user")) continue;
       const lines = [
         `[question=${question.id}] ${question.question}`,
         `[id=${memoryA.id}] (${memoryA.memory_type}) ${memoryA.content.slice(0, 500)}`,

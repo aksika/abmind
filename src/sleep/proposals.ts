@@ -405,7 +405,9 @@ async function applyQuestionProposal(
   }
   const question = ctx.snapshot.questions.get(questionId);
   if (!question) return { disposition: "rejected", reason: "unknown or unshown question" };
-  if (state.closed.has(questionId) || state.correctedMemories.has(questionId)) {
+  // A close ends the question for this response. A correction leaves room
+  // for a second correction of the pair's other memory, but not for a close.
+  if (state.closed.has(questionId) || (op === "question_close" && state.correctedMemories.has(questionId))) {
     return { disposition: "rejected", reason: "question already resolved by an earlier proposal in this response" };
   }
 

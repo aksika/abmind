@@ -148,6 +148,21 @@ describe("#1965 question answer proposals", () => {
     db.close();
   });
 
+  it("corrects both memories of one question in one response", async () => {
+    const { db } = setup();
+    const result = await apply(db, makeSnapshot(), [
+      `QUESTION_CORRECT question=q-1 memory=10 evidence=${USER_MSG} text="The user lived in Munich until 2026."`,
+      `QUESTION_CORRECT question=q-1 memory=20 evidence=${USER_MSG} text="The user lives in Berlin now."`,
+    ].join("\n"));
+    expect(result.receipts.map((r) => r.disposition)).toEqual(["accepted", "accepted"]);
+    const rows = db.prepare("SELECT id, content, revision FROM long_term_memories WHERE id IN (10, 20) ORDER BY id").all();
+    expect(rows).toEqual([
+      { id: 10, content: "The user lived in Munich until 2026.", revision: 2 },
+      { id: 20, content: "The user lives in Berlin now.", revision: 2 },
+    ]);
+    db.close();
+  });
+
   it("refuses a sealed target without changing it", async () => {
     const { db } = setup();
     db.prepare("UPDATE long_term_memories SET classification = 3, encrypted = 1, sealed_format_version = 1 WHERE id = 10").run();
@@ -180,6 +195,22 @@ describe("#1965 question answer proposals", () => {
     const resumed = await apply(db, makeSnapshot(), line, new Map([[accepted.opId, accepted]]));
     expect(resumed.receipts[0]).toMatchObject({ disposition: "accepted", reason: expect.stringContaining("reconciled") });
     expect((db.prepare("SELECT revision FROM long_term_memories WHERE id = 10").get() as { revision: number }).revision).toBe(2);
+    db.close();
+  });
+});
+
+describe("#1965 answer window", () => {
+  it("reads only owner conversation sessions after the ask, so delegated prompts never count as answers", () => {
+    const db = createDb();
+    const askedAt = Date.now();
+    const insert = db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, 'user', ?, ?)");
+    insert.run(OWNER, "master_A_01", "before the ask", askedAt - 1);
+    insert.run(OWNER, "master_A_01", "main answer", askedAt + 1);
+    insert.run(OWNER, "master_K_01", "skill prompt", askedAt + 2);
+    insert.run(OWNER, "hermes-session", "host answer", askedAt + 3);
+    insert.run("other", "other_A_01", "other owner", askedAt + 4);
+    const rows = new SleepDataAccess(db, OWNER).getQuestionMessages(OWNER, askedAt);
+    expect(rows.map((r) => r.content)).toEqual(["main answer", "host answer"]);
     db.close();
   });
 });
