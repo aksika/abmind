@@ -46,6 +46,13 @@ function canned(env: TestEnv): void {
   env.runtime.setResponse("Update the summary incorporating", "- user asked about X\n- decision Y made\n- a second durable fact worth remembering across sessions");
   cannedQuietFencedResponses(env.runtime);
   env.runtime.setResponse("Mark small talk", "[]");
+  // The loop spans three simulated hours; when that crosses a week boundary
+  // the consolidation step becomes due and requires a complete artifact. This
+  // fixture only exercises open-loop continuity, so return a valid summary.
+  env.runtime.setResponse(
+    "Write a weekly or quarterly summary",
+    "# Weekly — open-loop fixture\n\nThe period contained only the open-loop continuity fixture.\n\n===CONSOLIDATION-COMPLETE===",
+  );
 }
 
 function seedUserMessage(env: TestEnv, content: string, timestamp: number): number {
