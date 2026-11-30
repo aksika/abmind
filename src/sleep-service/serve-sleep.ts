@@ -38,6 +38,13 @@ export type ServeSleepProgress =
   | { type: "stopped" };
 
 export interface ServeSleepOptions {
+  /**
+   * The harness's promise that `runPrompt` withholds state-changing tools on
+   * proposal-only requests (a tool-less runPrompt satisfies it). Declared on
+   * the lease only when true; without it the broker refuses proposal-only
+   * steps instead of running them with the harness's normal tool set (#1859).
+   */
+  readonly proposalOnly?: boolean;
   /** External cancellation. `stop()` is equivalent. */
   readonly signal?: AbortSignal;
   /** Long-poll window for sleep.runtime.next. */
@@ -121,6 +128,7 @@ export function serveSleep(
   const maxNextRpcErrors = options.maxNextRpcErrors ?? DEFAULT_MAX_NEXT_ERRORS;
   const progress = options.onProgress;
   const external = options.signal;
+  const capabilities = options.proposalOnly === true ? { proposalOnly: true } : undefined;
   let stopped = false;
   let leaseId: string | null = null;
   let openBackoff = openRetryBaseMs;
@@ -145,7 +153,7 @@ export function serveSleep(
       if (leaseId === null) {
         let opened: Awaited<ReturnType<AbmindClient["sleep"]["runtime"]["open"]>>;
         try {
-          opened = await client.sleep.runtime.open(PROVIDER_ID, undefined, { proposalOnly: true }, true);
+          opened = await client.sleep.runtime.open(PROVIDER_ID, undefined, capabilities, true);
         } catch {
           opened = { status: "unavailable" };
         }

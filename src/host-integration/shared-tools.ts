@@ -187,8 +187,8 @@ export async function handleMemoryStoreTool(
   if (typeof classification !== "number" || !Number.isSafeInteger(classification) || classification < 0 || classification > 3) {
     return error("validation_error", "classification must be 0-3");
   }
-  // #1968: the gate lives in the shared handler, not lifecycle.store, so
-  // Hermes and MCP keep today's behavior.
+  // #1968: refuse early with a tool-shaped error; lifecycle.store repeats
+  // the class-3 origin rule owner-side so the RPC cannot bypass it.
   if (classification === 3 && !isMainOrigin(context.identity)) {
     return error("unauthorized", "class-3 memory_store is main-origin only");
   }

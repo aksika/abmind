@@ -148,6 +148,10 @@ export class SleepCoordinator {
     if (!last || !last.resumable) return false;
     if (last.status === "cancelled") return false;
     if (last.status === "completed" || last.status === "no_work") return false;
+    // The same fail-closed guards as an explicit resume(): an unsupported
+    // sidecar format, or a resumable bit with no run identity, never resumes.
+    if (last.formatVersion !== undefined && last.formatVersion !== 2) return false;
+    if (!last.runId) return false;
     // At most one automatic resume in a row: a run that keeps failing must
     // not block fresh scheduled work forever.
     if (this.lastRunWasAutoResume_) return false;

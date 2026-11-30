@@ -53,6 +53,14 @@ export function purposeOfSession(sessionId: string | null | undefined): SessionP
   return "conversation";
 }
 
+/** #1968 — purpose of one stored message. Tool-evidence rows are technical
+ *  input even inside a conversation session, so every per-message purpose
+ *  decision (daily summary, extraction offers, personal-learning support)
+ *  goes through this one rule. */
+export function purposeOfMessage(sessionId: string | null | undefined, content: string | null | undefined): SessionPurpose {
+  return isToolEvidenceContent(content ?? "") ? "work" : purposeOfSession(sessionId);
+}
+
 /** Whether a stored session is sleep input at all. */
 export function isConsumedSleepSession(sessionId: string | null | undefined): boolean {
   const base = baseSessionId(sessionId ?? "");

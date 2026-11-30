@@ -57,14 +57,21 @@ function fakeClient(completionText: string, deadlineOffsetMs = 60_000): {
 }
 
 describe("#1968 serveSleep", () => {
-  it("opens a standing proposal-only lease and completes a request", async () => {
+  it("opens a standing lease, declares proposal-only only when the harness does, and completes a request", async () => {
     const fake = fakeClient("answer");
-    const handle = serveSleep(fake.client, async () => "answer", { waitMs: 50 });
+    const handle = serveSleep(fake.client, async () => "answer", { waitMs: 50, proposalOnly: true });
     await until(() => fake.complete.mock.calls.length === 1);
     expect(fake.open).toHaveBeenCalledWith("serve-sleep", undefined, { proposalOnly: true }, true);
     expect(fake.complete).toHaveBeenCalledWith("lease-1", "c1", "answer");
     await handle.stop();
     expect(fake.close).toHaveBeenCalled();
+
+    // #1859: an undeclared harness never claims the proposal-only fence.
+    const undeclared = fakeClient("answer");
+    const plain = serveSleep(undeclared.client, async () => "answer", { waitMs: 50 });
+    await until(() => undeclared.open.mock.calls.length === 1);
+    expect(undeclared.open).toHaveBeenCalledWith("serve-sleep", undefined, undefined, true);
+    await plain.stop();
   });
 
   it("fails a busy completion with its bounded retryAfterMs hint", async () => {

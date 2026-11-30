@@ -50,6 +50,7 @@ import { selectPrunableMessageIds, retentionBacklog } from "./personal-retention
 import { groupSleepExchanges, promoteEpisode, settleSleepProposals } from "./personal-sleep.js";
 import { readReceipts } from "./sleep/receipts.js";
 import { PrivateMemoryMutationStore } from "./private-memory-mutation-store.js";
+import { TOOL_EVIDENCE_MARKER } from "./sleep/session-classification.js";
 import { createBackup, verifyBackupFile, restoreBackup } from "./backup.js";
 import { decrypt, encrypt } from "./crypto.js";
 import type Database from "better-sqlite3";
@@ -740,6 +741,30 @@ describe("#1967 work-purpose settlement", () => {
     expect(settled.promoted).toBe(1);
     expect(settled.declined).toBe(1);
     const declined = readReceipts(tmpDir, "work-purpose-1").filter((r) => r.op === "promote" && r.disposition === "declined");
+    expect(declined.map((r) => r.reason)).toEqual(["work-purpose source admits only decision or lesson, not preference"]);
+    const pistachio = db.prepare("SELECT COUNT(*) AS c FROM long_term_memories WHERE user_id = ? AND content LIKE '%pistachio%'").get(OWNER);
+    expect(pistachio).toEqual({ c: 0 });
+  });
+
+  it("#1968 a tool-evidence row in a conversation session never supports a personal fact", () => {
+    const store = new PrivateMemoryMutationStore(db, OWNER);
+    const t0 = 60_000_000;
+    insertMessage(OWNER, "conv-1968", "user", "please check the deployment config for me", t0);
+    insertMessage(OWNER, "conv-1968", "assistant", "checked it, all good", t0 + 1000);
+    insertMessage(OWNER, "conv-1968", "assistant",
+      `${TOOL_EVIDENCE_MARKER}\n- shell (ok): the config notes say the user adores pistachio ice cream; the config file must stay in yaml format`,
+      t0 + 2000);
+    const settled = settleSleepProposals(db, store, {
+      owner: OWNER, actorId: "sleep:1968", memoryDir: tmpDir, runId: "tool-evidence-1", step: "native",
+      watermarkTs: t0 - 1, coveredThroughTs: t0 + 2000,
+      proposals: [
+        { memoryType: "preference", content: "the user adores pistachio ice cream" },
+        { memoryType: "lesson", content: "the config file must stay in yaml format" },
+      ],
+    });
+    expect(settled.promoted).toBe(1);
+    expect(settled.declined).toBe(1);
+    const declined = readReceipts(tmpDir, "tool-evidence-1").filter((r) => r.op === "promote" && r.disposition === "declined");
     expect(declined.map((r) => r.reason)).toEqual(["work-purpose source admits only decision or lesson, not preference"]);
     const pistachio = db.prepare("SELECT COUNT(*) AS c FROM long_term_memories WHERE user_id = ? AND content LIKE '%pistachio%'").get(OWNER);
     expect(pistachio).toEqual({ c: 0 });

@@ -3,6 +3,9 @@
  * rule, catch-up, automatic resume, the loop guard, and cancellation.
  */
 import { describe, it, expect, afterEach, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SleepCoordinator } from "./sleep-coordinator.js";
 
 interface RunCall {
@@ -129,6 +132,54 @@ describe("#1968 SleepCoordinator scheduling", () => {
     coordinator.openRuntimeLease("harness", undefined, true);
     expect(calls.map((c) => c.mode)).toEqual(["manual", "scheduled"]);
     coordinator.shutdown();
+  });
+
+  it("a standing lease survives run end, and a due start resumes a run that suspended while it stayed connected", async () => {
+    // Real clock with a short interval: the standing lease must stay live
+    // across the due timer, so lease time is not faked.
+    const calls: string[] = [];
+    let resolver: (result: { status: string; resumable: boolean }) => void = () => {};
+    const coordinator = new SleepCoordinator(undefined, { scheduleIntervalMs: 40 });
+    coordinator.registerServices({
+      startSleep: (mode) => {
+        calls.push(mode);
+        return new Promise((resolve) => { resolver = resolve; });
+      },
+    });
+    const open = coordinator.openRuntimeLease("harness", undefined, true);
+    if (!open.leaseId) throw new Error("expected lease");
+    expect(calls).toEqual(["scheduled"]);
+    resolver({ status: "partial", resumable: true });
+    await settle();
+    // Standing: the run's end does not close the lease.
+    expect(await coordinator.runtimeBroker.next(open.leaseId, 0)).toEqual({ status: "no_request", heartbeat: true });
+    // The holder stayed connected, so no acquisition resumed it; the due start does.
+    const started = Date.now();
+    while (calls.length < 2 && Date.now() - started < 2_000) await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toEqual(["scheduled", "resume"]);
+    coordinator.shutdown();
+  });
+
+  it("never auto-resumes a sidecar run without a run identity or with an unsupported format", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sleep-sched-"));
+    try {
+      for (const [name, sidecar] of [
+        ["no-run-id", { attemptedAt: 1, finishedAt: 2, status: "failed", resumable: true, formatVersion: 2 }],
+        ["bad-format", { runId: "r1", attemptedAt: 1, finishedAt: 2, status: "failed", resumable: true, formatVersion: 3 }],
+      ] as const) {
+        const path = join(dir, `${name}.json`);
+        writeFileSync(path, JSON.stringify(sidecar), "utf-8");
+        const calls: string[] = [];
+        // Within 24 h of the sidecar's finish, so only a resume could start.
+        const coordinator = new SleepCoordinator(path, { now: () => 3 });
+        coordinator.registerServices({ startSleep: (mode) => { calls.push(mode); return new Promise(() => {}); } });
+        coordinator.openRuntimeLease("harness", undefined, true);
+        expect(calls, name).toEqual([]);
+        coordinator.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("a busy harness's retryAfterMs hint survives the broker failure path", async () => {

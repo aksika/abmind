@@ -746,5 +746,37 @@ describe("HostMemoryLifecycle", () => {
       ).all(principalA, convA, `${TOOL_EVIDENCE_MARKER}%`) as Array<{ content: string }>;
       expect(toolRows).toEqual([]);
     });
+
+    it("identical tool evidence from two turns is kept for each turn", () => {
+      const state = new HostSessionStateStore();
+      const lifecycleWithState = new HostMemoryLifecycle(mm, { writerId: ownerId, sessionState: state });
+      for (const executionId of ["exec-tools-1", "exec-tools-2"]) {
+        const result = lifecycleWithState.completeTurn({
+          identity: makeIdentity({ executionId }),
+          user: { content: `run the tests (${executionId})` },
+          assistant: { content: `all green (${executionId})` },
+          tools: [{ tool: "shell", outcome: "tests passed", status: "ok" }],
+        });
+        expect(result.status).toBe("recorded");
+      }
+      const db = getMemoryDb(mm)!;
+      const toolRows = db.prepare(
+        "SELECT content FROM messages WHERE user_id = ? AND session_id = ? AND content LIKE ?",
+      ).all(principalA, convA, `${TOOL_EVIDENCE_MARKER}%`) as Array<{ content: string }>;
+      expect(toolRows).toHaveLength(2);
+    });
+
+    it("lifecycle.store refuses a class-3 store from a non-main origin owner-side", async () => {
+      const result = await lifecycle.store({
+        identity: makeIdentity({ origin: "subagent" }),
+        contentEn: "api key",
+        contentOriginal: "sk-not-a-real-value",
+        memoryType: "secret",
+        emotionScore: 0,
+        classification: 3,
+        sealedLabel: "api key",
+      });
+      expect(result).toMatchObject({ stored: false, code: "unauthorized" });
+    });
   });
 });

@@ -149,7 +149,7 @@ import { join, dirname, relative, resolve } from "node:path";
 import { sanitizeForSummary } from "../media-sanitizer.js";
 import { mergeExcluded } from "./coverage.js";
 import type { CoverageInterval, ExcludedInterval, ScopedInterval } from "./coverage.js";
-import { PERSONAL_EXTRACTION_SQL, WORK_EXTRACTION_SQL, isToolEvidenceContent, purposeOfSession, scopeOfSession } from "./session-classification.js";
+import { PERSONAL_EXTRACTION_SQL, WORK_EXTRACTION_SQL, purposeOfMessage, scopeOfSession } from "./session-classification.js";
 import { logInfo, logWarn, logDebug } from "../mem-logger.js";
 import { redactSecrets } from "../redact-secrets.js";
 import type Database from "better-sqlite3";
@@ -221,7 +221,7 @@ export function readWorkMessages(db: Database.Database, userId: string, watermar
  *  section headings do not. */
 function formatMessages(messages: Message[]): string {
   return messages
-    .map(m => `[${isToolEvidenceContent(m.content) ? "work" : purposeOfSession(m.session_id)}] [${m.role}] ${sanitizeForSummary(m.content)}`)
+    .map(m => `[${purposeOfMessage(m.session_id, m.content)}] [${m.role}] ${sanitizeForSummary(m.content)}`)
     .join("\n")
     .trim();
 }

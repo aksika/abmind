@@ -21,7 +21,7 @@ import type { PrivateMemoryMutationStore } from "./private-memory-mutation-store
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
 import { classifyTurn } from "./turn-classifier.js";
 import { writeReceipts } from "./sleep/receipts.js";
-import { CONSUMED_SESSION_SQL, isDurableTypeAllowedForPurpose, purposeOfSession } from "./sleep/session-classification.js";
+import { CONSUMED_SESSION_SQL, isDurableTypeAllowedForPurpose, purposeOfMessage } from "./sleep/session-classification.js";
 import type { SessionPurpose } from "./sleep/session-classification.js";
 
 export type SleepExchangeDescriptor = {
@@ -303,14 +303,16 @@ export function settleSleepProposals(
     if (!row) continue;
     const entries = JSON.parse(row.evidence_excerpts) as Array<{ messageId: number; excerpt: string; classification: number; role?: string }>;
     for (const entry of entries) {
-      const source = db.prepare("SELECT role, session_id FROM messages WHERE id = ? AND user_id = ?").get(entry.messageId, opts.owner) as
-        | { role: string; session_id: string } | undefined;
+      const source = db.prepare("SELECT role, session_id, content FROM messages WHERE id = ? AND user_id = ?").get(entry.messageId, opts.owner) as
+        | { role: string; session_id: string; content: string } | undefined;
       quoteIndex.push({
         episodeId: ep.episodeId,
         messageId: entry.messageId,
         role: source?.role ?? (typeof entry.role === "string" ? entry.role : "assistant"),
         // Episodes here were grouped from live rows in this call's range.
-        purpose: purposeOfSession(source?.session_id),
+        // #1968: a tool-evidence row is work-purpose support even inside a
+        // conversation episode, so it can never back a personal fact.
+        purpose: purposeOfMessage(source?.session_id, source?.content),
         quote: entry.excerpt,
         classification: entry.classification,
       });

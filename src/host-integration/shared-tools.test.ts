@@ -1,7 +1,7 @@
 /**
- * #1968 — shared tool handler gates. These prove the policy lives in the
- * handlers (not lifecycle.store) and that secret_find issues handles only
- * where plaintext can actually be resolved.
+ * #1968 — shared tool handler gates. The handlers refuse early with a clear
+ * tool error (lifecycle.store repeats the class-3 origin rule owner-side),
+ * and secret_find issues handles only where plaintext can be resolved.
  */
 import { describe, it, expect, vi } from "vitest";
 import type { AbmindClient } from "../abmind-client.js";

@@ -414,12 +414,14 @@ export class HostMemoryLifecycle {
       const summaries = this.mergeToolSummaries(identity, executionId, input.tools);
       let toolRowId: number | null = null;
       if (summaries.length > 0) {
-        // Separate marked row after the reply, deduplicated by its exact
-        // content in the target session. Never appended to reply text.
+        // Separate marked row after the reply, never appended to reply text.
+        // Deduplicated within this execution's lineage only, like the reply:
+        // identical evidence from a later turn is that turn's own evidence.
+        // Same-key retries replay through the request ledger.
         const toolRow = this.captureIntoSession({
           userId: identity.principalId,
           targetSession,
-          dedupSession: targetSession,
+          dedupSession: this.checkpointSessionFor({ ...identity, executionId }),
           executionLabel: executionId,
           messages: [{ role: "assistant", content: this.toolEvidenceRow(summaries), timestamp: now }],
         });
@@ -484,6 +486,13 @@ export class HostMemoryLifecycle {
   async store(input: ExplicitStoreInput): Promise<import("../mem-types.js").InstantStoreResult> {
     try {
       const { identity } = validateIdentity(input.identity);
+
+      // #1968: sealed (class-3) stores now pass through this RPC. The owner
+      // refuses them from non-main origins here, not only in the shared tool
+      // handler, so no adapter can bypass the rule by calling the RPC.
+      if (input.classification === 3 && NON_PRIMARY_ORIGINS.has(identity.origin)) {
+        return { stored: false, memoriesCount: 0, code: "unauthorized", message: "class-3 stores are main-origin only" };
+      }
 
       return await this.memory.editor.instantStore({
         userId: identity.principalId,
