@@ -94,4 +94,11 @@ describe("#1968 serveSleep", () => {
     expect(failure.reachedModel).toBe(false);
     await handle.stop();
   });
+
+  it("refuses a remote client before it can hold the lease", () => {
+    const fake = fakeClient("answer");
+    const remote = { ...fake.client, hasLocalTrust: false } as unknown as AbmindClient;
+    expect(() => serveSleep(remote, async () => "answer", { waitMs: 50 })).toThrow(/local abmind transport/);
+    expect(fake.open).not.toHaveBeenCalled();
+  });
 });

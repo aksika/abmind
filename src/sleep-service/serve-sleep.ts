@@ -5,7 +5,8 @@
  * `serveSleep` opens one standing runtime lease, pumps completion requests,
  * and calls the harness's `runPrompt` for each one. abmind decides when sleep
  * runs; the harness only supplies a model. The runner depends only on
- * AbmindClient, so it works over local and signed transports.
+ * AbmindClient but requires a local transport, because sleep steps write files
+ * on the daemon's host.
  *
  * Extracted from the generic part of abtars' sleep capability. The sleep
  * card, status file, sandbox tool policy, quarantine and logging stay
@@ -119,6 +120,12 @@ export function serveSleep(
   runPrompt: ServeSleepRunPrompt,
   options: ServeSleepOptions = {},
 ): ServeSleepHandle {
+  // Sleep steps (the essential retrospective, skill-review) append to the daily
+  // file on the daemon's host, which a remote harness cannot reach. A remote
+  // holder would also keep the standing lease from a harness that can.
+  if (!client.hasLocalTrust) {
+    throw new Error("serveSleep requires a local abmind transport: sleep steps write files on the daemon host");
+  }
   const controller = new AbortController();
   const signal = controller.signal;
   const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;

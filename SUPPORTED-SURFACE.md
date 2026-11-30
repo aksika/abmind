@@ -78,7 +78,7 @@ or semantic policy objects are accepted.
 - `validateIdentity`, `isValidIdentityField`, `canAutoWrite`, `buildProvenance` — identity helpers.
 - `renderWakeUp` — neutral bounded-text session renderer. Host-side recall rendering, score/age floors, numeric-ref selection, and local clipping are retired.
 - Shared tools (#1968): `MEMORY_RECALL_TOOL`, `MEMORY_STORE_TOOL`, `SECRET_FIND_TOOL`, `SHARED_TOOL_DEFINITIONS`, `handleMemoryRecallTool`, `handleMemoryStoreTool`, `handleSecretFindTool`. `memory_store` has no quota and gates class 3 to the main origin; `secret_find` is main-origin and local-transport only and returns opaque execution-scoped handles. `SecretHandleStore`, `resolveSealedSecretHandle`, and `secretHandleEnvironmentVariable` let a harness inject plaintext only into a shell child's environment.
-- `serveSleep` — owner-side standing-lease runner extracted from abtars' sleep capability. The harness supplies only `runPrompt`; abmind decides when sleep runs. Works over local and signed transports.
+- `serveSleep` — owner-side standing-lease runner extracted from abtars' sleep capability. The harness supplies only `runPrompt`; abmind decides when sleep runs. It requires a local transport and throws for a signed remote one: sleep steps append to the daily file on the daemon's host, and a remote holder would keep the lease from a harness that can.
 - Consumers import host-integration types directly from `"abmind"`.
 - Host adapters (Hermes) are not included — see `docs/integration-guide.md` for the integration pattern.
 
