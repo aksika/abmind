@@ -28,7 +28,7 @@ import {
 } from "./proposals.js";
 import { applyNotesReadBudget, notesOmissionMarker, AGENT_NOTES_BUDGET_BYTES } from "../core-composition.js";
 import { readReceipts, receiptPath } from "./receipts.js";
-import { applyExtractionBatch, runExtractionBatch, pruneFrozenExtractionDecisions } from "./extraction-proposals.js";
+import { applyExtractionBatch, renderExtractionPrompt, runExtractionBatch, pruneFrozenExtractionDecisions } from "./extraction-proposals.js";
 import type { OfferedMessage } from "./extraction-proposals.js";
 import { setupTestEnv } from "./test-harness.js";
 import { runSleepCycle } from "./orchestrator.js";
@@ -77,8 +77,8 @@ function snapshotFor(db: Database.Database, step: string, eligible: Parameters<t
 // without asking the model to reword sources that already have decisions.
 describe("#1905 frozen extraction recovery", () => {
   const batch: OfferedMessage[] = [
-    { id: 7, role: "user", content: "I prefer tea and work remotely.", ts: 100 },
-    { id: 8, role: "user", content: "I cycle to the office.", ts: 200 },
+    { id: 7, role: "user", content: "I prefer tea and work remotely.", ts: 100, purpose: "conversation" },
+    { id: 8, role: "user", content: "I cycle to the office.", ts: 200, purpose: "conversation" },
   ];
 
   it("retries only omitted sources across days, preserves multiple facts, and prunes after settlement", async () => {
@@ -372,8 +372,20 @@ describe("#1859 candidate boundary", () => {
 // ── Extraction dispositions ─────────────────────────────────────────────────
 
 function offered(id: number, content: string): OfferedMessage {
-  return { id, role: "user", content, ts: 1 };
+  return { id, role: "user", content, ts: 1, purpose: "conversation" };
 }
+
+describe("#1967 per-purpose extraction input", () => {
+  it("labels work offers and keeps personal extraction out of work sessions", () => {
+    const prompt = renderExtractionPrompt("summary", [
+      { id: 11, role: "user", content: "I prefer tea", ts: 1, purpose: "conversation" },
+      { id: 12, role: "user", content: "We chose a queue-backed timer", ts: 2, purpose: "work" },
+    ], false);
+    expect(prompt).toContain("[src=11] [user] [purpose=conversation]");
+    expect(prompt).toContain("[src=12] [user] [purpose=work]");
+    expect(prompt).toContain("Work-purpose sources ([purpose=work]) may store only durable technical decisions and lessons");
+  });
+});
 
 describe("#1859 extraction dispositions", () => {
   it("a decline-only batch is disposition-complete; a silent batch is not", async () => {

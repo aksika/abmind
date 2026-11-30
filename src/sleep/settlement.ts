@@ -41,7 +41,8 @@ import type {
 } from "./contracts.js";
 import { metaSet, metaGetInt } from "../meta-store.js";
 import { toBoundedFailure } from "./failure-report.js";
-import { coverageCeilingTs, unclaimedRanges, formatRanges, CONSUMED_SESSION_SQL } from "./coverage.js";
+import { coverageCeilingTs, unclaimedRanges, formatRanges } from "./coverage.js";
+import { CONSUMED_SESSION_SQL } from "./session-classification.js";
 import { processAskCandidates } from "./ask-candidates.js";
 import type { AskCandidateSummary } from "./ask-candidates.js";
 import { evaluateSleepReview, countNonObservationExtractions } from "./review.js";

@@ -347,6 +347,34 @@ describe("#1860 coverage intervals", () => {
     expect(result!.excluded).toEqual([]);
   });
 
+  it("sections conversation and work input without admitting other writers", async () => {
+    const t1 = Date.UTC(2026, 8, 19, 12, 0);
+    seedAt(1, t1, "I prefer morning trains", "conv-1");
+    seedAt(2, t1 + 1000, "We chose the queue-backed timer", "work:conv-2");
+    seedAt(3, t1 + 2000, "worker noise", "sess_W_1");
+    seedAt(4, t1 + 3000, "breadcrumb noise", "_S_breadcrumb");
+    let prompt = "";
+    const result = await buildDailySummary(db, async (p) => {
+      prompt = p;
+      return "canned summary";
+    }, {
+      ctxWindow: 128000, memoryDir: memDir, userId: "u1", watermarkTs: 0,
+    });
+    expect(result).not.toBeNull();
+    expect(prompt).toContain("--- Conversation sessions ---");
+    expect(prompt).toContain("I prefer morning trains");
+    expect(prompt).toContain("--- Work sessions ---");
+    expect(prompt).toContain("[conversation] [user] I prefer morning trains");
+    expect(prompt).toContain("[work] [user] We chose the queue-backed timer");
+    expect(prompt).toContain("no personal facts, preferences, emotions, or dream-question material");
+    expect(prompt).not.toContain("worker noise");
+    expect(prompt).not.toContain("breadcrumb noise");
+    expect(result!.covered).toEqual([
+      { scope: "A", startTs: t1, endTs: t1 },
+      { scope: "C", startTs: t1 + 1000, endTs: t1 + 1000 },
+    ]);
+  });
+
   it("carries [SYSTEM rows as explicit exclusions, not coverage", async () => {
     const t1 = Date.UTC(2026, 8, 19, 12, 0);
     seedAt(1, t1, "a normal user message with enough words to summarize");

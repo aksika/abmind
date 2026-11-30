@@ -21,7 +21,7 @@ import type { PrivateMemoryMutationStore } from "./private-memory-mutation-store
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
 import { classifyTurn } from "./turn-classifier.js";
 import { writeReceipts } from "./sleep/receipts.js";
-import { CONSUMED_SESSION_SQL } from "./sleep/coverage.js";
+import { CONSUMED_SESSION_SQL } from "./sleep/session-classification.js";
 
 export type SleepExchangeDescriptor = {
   userMessageId: number;

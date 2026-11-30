@@ -9,6 +9,7 @@ export type {
   CompleteTurnResult,
   ExplicitStoreInput,
   HostDiagnostic,
+  SessionPurpose,
 } from "./types.js";
 
 export { validateIdentity, isValidIdentityField, canAutoWrite, buildProvenance } from "./identity.js";

@@ -19,8 +19,8 @@ import type { SleepState } from "./state.js";
 
 export type CoverageDisposition = "covered" | "excluded" | "unclaimed";
 
-/** Session scope a claim was read under. "A"/"C" mirror the sleep session
- *  filter (`sleep-daily-summary.ts`); "excluded" marks deliberate
+/** Session scope a claim was read under. "A" is conversation and "C" is
+ *  work (`session-classification.ts`); "excluded" marks deliberate
  *  non-input (garbage marks, `[SYSTEM` prefix). */
 export type CoverageScope = "A" | "C" | "excluded";
 
@@ -49,35 +49,6 @@ export interface ScopedInterval extends CoverageInterval {
 
 export interface ExcludedInterval extends CoverageInterval {
   reason: string;
-}
-
-// ── Session-scope classification ────────────────────────────────────────────
-// Mirrors the SQL session filter in `sleep-daily-summary.ts` (main = A +
-// empty/pre-migration, code = C). A message matches exactly one class: a
-// session id containing both `_A_` and `_C_` is attributed to A.
-
-/** SQL fragment matching every session scope sleep consumes (A, C, empty,
- *  pre-migration without an `_X_` pattern). */
-export const CONSUMED_SESSION_SQL =
-  "(session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id LIKE '%\\_C\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\')";
-
-export function isConsumedSleepSession(sessionId: string | null | undefined): boolean {
-  const s = sessionId ?? "";
-  if (s === "") return true;
-  if (s.includes("_A_") || s.includes("_C_")) return true;
-  // Pre-migration ids carry no `_X_` pattern: fewer than two underscores.
-  let underscores = 0;
-  for (const ch of s) {
-    if (ch === "_") underscores++;
-  }
-  return underscores < 2;
-}
-
-/** Scope class of one consumed message for claim attribution. */
-export function scopeOfSession(sessionId: string | null | undefined): "A" | "C" {
-  const s = sessionId ?? "";
-  if (s.includes("_C_") && !s.includes("_A_")) return "C";
-  return "A";
 }
 
 // ── Parser (lenient, fail-safe toward retention) ────────────────────────────

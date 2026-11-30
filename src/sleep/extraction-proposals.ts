@@ -28,6 +28,8 @@ import {
 } from "./proposals.js";
 import type { ProposalSnapshot } from "./proposals.js";
 import type { WriteReceipt } from "./receipts.js";
+import type { SessionPurpose } from "./session-classification.js";
+import { purposeOfSession } from "./session-classification.js";
 
 const TAG = "extract-proposals";
 
@@ -43,6 +45,7 @@ export interface OfferedMessage {
   role: string;
   content: string;
   ts: number;
+  purpose: SessionPurpose;
 }
 
 /** Consumed-scope messages in (watermarkTs, coveredThroughTs], ordered by
@@ -54,7 +57,7 @@ export function collectOfferedMessages(
   watermarkTs: number,
   coveredThroughTs: number,
 ): OfferedMessage[] {
-  let rows: Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number }>;
+  let rows: Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number; session_id: string }>;
   try {
     rows = sleepData.getMessagesAfter(watermarkTs, principal);
   } catch (err) {
@@ -65,7 +68,7 @@ export function collectOfferedMessages(
   for (const r of rows) {
     if (r.content.startsWith("[SYSTEM")) continue;
     if (r.timestamp > coveredThroughTs) continue;
-    out.push({ id: r.id, role: r.role, content: r.content, ts: r.timestamp });
+    out.push({ id: r.id, role: r.role, content: r.content, ts: r.timestamp, purpose: purposeOfSession(r.session_id) });
     // One past the cap: the caller distinguishes "exactly at budget" from
     // "more messages exist than extraction can offer".
     if (out.length > EXTRACTION_BATCH_MESSAGES * MAX_EXTRACTION_BATCHES) break;
@@ -75,7 +78,7 @@ export function collectOfferedMessages(
 
 function offerSection(batch: readonly OfferedMessage[]): string {
   return batch
-    .map((m) => `[src=${m.id}] [${m.role}] ${redactSecrets(m.content).slice(0, MAX_OFFER_EXCERPT_CHARS)}`)
+    .map((m) => `[src=${m.id}] [${m.role}] [purpose=${m.purpose}] ${redactSecrets(m.content).slice(0, MAX_OFFER_EXCERPT_CHARS)}`)
     .join("\n");
 }
 
@@ -86,6 +89,7 @@ For every offered message id [src=N], answer with at least one of:
   Entities/relations are optional: name only people/places/orgs stated in the fact, at most 8 each.
   Relation labels come from a fixed vocabulary (related, knows, works-at, lives-in, located-in, member-of, part-of, uses, likes, prefers, friend-of, family-of); unknown labels become related.
 - DECLINE srcmsg=N reason="<why this message holds no durable memory>"
+Work-purpose sources ([purpose=work]) may store only durable technical decisions and lessons; never personal facts, preferences, emotions, or dream-question material from them. DECLINE what does not qualify.
 Do NOT store: agent output the user rejected, dismissed, or corrected; transient chatter.
 Do not invent source ids. Do not invent entities or relations not stated in the fact. Do not output any other tool call.`;
 

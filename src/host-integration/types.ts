@@ -1,3 +1,7 @@
+import type { SessionPurpose } from "../sleep/session-classification.js";
+
+export type { SessionPurpose } from "../sleep/session-classification.js";
+
 export interface ExecutionIdentity {
   readonly principalId: string;
   readonly conversationId: string;
@@ -6,6 +10,9 @@ export interface ExecutionIdentity {
   /** Session generation bound by the host; bumped on switch/rewind/reset so
    * turn-number reuse across generations cannot collide. Defaults to 0. */
   readonly generation?: number;
+  /** How Dreamy treats this session. Absent means conversation. Work turns
+   * are stored under the owner-owned `work:` session prefix. */
+  readonly purpose?: SessionPurpose;
   readonly host: string;
   readonly origin: string;
   readonly automaticWriteOwner: string;

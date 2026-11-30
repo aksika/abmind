@@ -236,6 +236,7 @@ export type {
   CompleteTurnResult,
   ExplicitStoreInput,
   HostDiagnostic,
+  SessionPurpose,
 } from "./host-integration/types.js";
 
 export { validateIdentity, isValidIdentityField, canAutoWrite, buildProvenance, HostMemoryLifecycle, renderWakeUp } from "./host-integration/index.js";

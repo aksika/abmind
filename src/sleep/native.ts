@@ -10,7 +10,8 @@
 import { readFileSync } from "node:fs";
 import { logInfo, logWarn, logError } from "../mem-logger.js";
 import { MemoryManager, getMemoryDb } from "../memory-manager.js";
-import { CONSUMED_SESSION_SQL, coverageCeilingTs, scopeOfSession } from "./coverage.js";
+import { coverageCeilingTs } from "./coverage.js";
+import { CONSUMED_SESSION_SQL, scopeOfSession } from "./session-classification.js";
 import type { SleepState } from "./state.js";
 import { writeDailyFile } from "./sleep-daily-summary.js";
 import type { MemoryConfig } from "../memory-config.js";

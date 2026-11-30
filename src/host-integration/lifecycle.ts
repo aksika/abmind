@@ -18,6 +18,7 @@ import type {
 } from "./types.js";
 import { NON_PRIMARY_ORIGINS } from "./types.js";
 import { OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
+import { storageSessionIdFor } from "../sleep/session-classification.js";
 
 function makeDiagnostic(operation: string, code: string, message: string): HostDiagnostic {
   return { operation, code, message };
@@ -41,7 +42,8 @@ export class HostMemoryLifecycle {
    * and separable from real conversation sessions.
    */
   private checkpointSessionFor(identity: ExecutionIdentity): string {
-    return `${identity.conversationId}:precompress:${identity.executionId}:g${identity.generation ?? 0}`;
+    const base = storageSessionIdFor(identity.conversationId, identity.purpose);
+    return `${base}:precompress:${identity.executionId}:g${identity.generation ?? 0}`;
   }
 
   /**
@@ -244,7 +246,7 @@ export class HostMemoryLifecycle {
 
       const captured = this.captureIntoSession({
         userId: identity.principalId,
-        targetSession: identity.conversationId,
+        targetSession: storageSessionIdFor(identity.conversationId, identity.purpose),
         dedupSession: this.checkpointSessionFor({ ...identity, executionId }),
         executionLabel: executionId,
         messages,

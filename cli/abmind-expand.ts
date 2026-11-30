@@ -20,7 +20,7 @@ import { localISO } from "../src/local-time.js";
 import { abmindHome } from "../src/mem-paths.js";
 import { SleepDataAccess } from "../src/sleep-data-access.js";
 import { redactSecrets } from "../src/redact-secrets.js";
-import { CONSUMED_SESSION_SQL, scopeOfSession } from "../src/sleep/coverage.js";
+import { CONSUMED_SESSION_SQL, scopeOfSession } from "../src/sleep/session-classification.js";
 
 const FLAGS: readonly FlagSpec[] = [
   { name: "ids", type: "string" },

@@ -73,6 +73,19 @@ describe("abmind-request-validation contract preservation", () => {
     }
   });
 
+  it("#1967 — accepts declared purpose and rejects unknown values", () => {
+    for (const purpose of ["conversation", "work"]) {
+      expect(validatePayload("private.lifecycleCompleteTurn", {
+        identity: { purpose }, prompt: "x",
+      })).toBeNull();
+    }
+    for (const purpose of ["code", "", null, 1]) {
+      expect(validatePayload("private.lifecycleCompleteTurn", {
+        identity: { purpose }, prompt: "x",
+      })).toBe("identity.purpose must be 'conversation' or 'work'");
+    }
+  });
+
   it("#1928 C7 — rejects a malformed session generation on every lifecycle method", () => {
     const lifecycleMethods: Array<AbmindMethod> = [
       "private.lifecycleStartSession",

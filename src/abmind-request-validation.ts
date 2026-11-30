@@ -176,6 +176,11 @@ function validateLifecycleIdentityPayload(payload: unknown): string | null {
     && (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0)) {
     return "identity.generation must be a non-negative integer";
   }
+  // #1967: purpose is a closed two-value declaration at every transport.
+  const purpose = (p.identity as Record<string, unknown>).purpose;
+  if (purpose !== undefined && purpose !== "conversation" && purpose !== "work") {
+    return "identity.purpose must be 'conversation' or 'work'";
+  }
   return null;
 }
 

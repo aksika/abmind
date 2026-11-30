@@ -75,10 +75,10 @@ describe("#1925 open-loop owner window", () => {
     db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
       .run("hermes", "sess-1", "assistant", "noted", now - 2000);
     db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
-      .run("hermes", "master_X_01", "user", "sub-agent prompt must not count", now - 1000);
+      .run("hermes", "master_W_01", "user", "worker prompt must not count", now - 1000);
     const rows = sleep.getOpenLoopWindowMessages("hermes", 0, 60);
     expect(rows.map((row) => row.role)).toEqual(["user", "assistant"]);
-    expect(rows.some((row) => row.content.includes("sub-agent"))).toBe(false);
+    expect(rows.some((row) => row.content.includes("worker prompt"))).toBe(false);
   });
 });
 

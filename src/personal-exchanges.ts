@@ -9,6 +9,7 @@
  */
 
 import type Database from "better-sqlite3";
+import { isConsumedSleepSession } from "./sleep/session-classification.js";
 
 export type PersonalExchange = {
   userMessageId: number;
@@ -25,16 +26,6 @@ type MessageRow = {
   role: string;
   timestamp: number;
 };
-
-/** Eligible personal sessions share the sleep-consumed session filter. */
-export function isEligiblePersonalSession(sessionId: string | null | undefined): boolean {
-  const s = sessionId ?? "";
-  if (s === "") return true;
-  if (s.includes("_A_") || s.includes("_C_")) return true;
-  let underscores = 0;
-  for (const ch of s) if (ch === "_") underscores++;
-  return underscores < 2;
-}
 
 /**
  * Group one principal's eligible messages into exchanges in timestamp/id
@@ -75,7 +66,7 @@ export function loadPrincipalMessages(
 
 /** Completed exchanges for one principal across eligible sessions. */
 export function completedExchanges(db: Database.Database, principal: string): PersonalExchange[] {
-  const rows = loadPrincipalMessages(db, principal).filter((r) => isEligiblePersonalSession(r.session_id));
+  const rows = loadPrincipalMessages(db, principal).filter((r) => isConsumedSleepSession(r.session_id));
   return groupExchanges(rows).filter((e) => e.complete);
 }
 

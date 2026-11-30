@@ -11,8 +11,6 @@ import {
   coverageCeilingTs,
   unclaimedRanges,
   hasUnclaimedRanges,
-  isConsumedSleepSession,
-  scopeOfSession,
   mergeExcluded,
 } from "./coverage.js";
 import { failedEssentials } from "./sleep-manifest.js";
@@ -145,28 +143,7 @@ describe("unclaimed bookkeeping", () => {
   });
 });
 
-describe("session-scope classification", () => {
-  it.each([
-    ["", true],
-    ["plain", true],
-    ["main", true],
-    ["test-session", true],
-    ["master:telegram", true],
-    ["sess_A_1", true],
-    ["sess_C_2", true],
-    ["sess_W_1", false],
-    ["worker_orc_9", false],
-  ])("isConsumedSleepSession(%j) === %j", (sessionId, expected) => {
-    expect(isConsumedSleepSession(sessionId)).toBe(expected);
-  });
-
-  it("attributes dual-marker ids to A", () => {
-    expect(scopeOfSession("x_A_y")).toBe("A");
-    expect(scopeOfSession("x_C_y")).toBe("C");
-    expect(scopeOfSession("x_A_y_C_z")).toBe("A");
-    expect(scopeOfSession("plain")).toBe("A");
-  });
-
+describe("excluded marks", () => {
   it("merges excluded marks per reason", () => {
     expect(mergeExcluded([
       { startTs: 5, endTs: 5, reason: "system-prefix" },

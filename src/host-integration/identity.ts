@@ -68,12 +68,23 @@ export function validateIdentity(raw: ExecutionIdentity): ValidatedIdentity {
     });
   }
 
+  // #1967: purpose is a two-value declaration, never a free-form label.
+  const purpose: unknown = raw.purpose;
+  if (purpose !== undefined && purpose !== "conversation" && purpose !== "work") {
+    diagnostics.push({
+      operation: "validateIdentity",
+      code: "INVALID_PURPOSE",
+      message: "Identity field 'purpose' must be 'conversation' or 'work'",
+    });
+  }
+
   const identity: ExecutionIdentity = {
     principalId: raw.principalId.trim(),
     conversationId: raw.conversationId.trim(),
     executionId: raw.executionId.trim(),
     parentExecutionId: raw.parentExecutionId?.trim() || undefined,
     ...(generation !== undefined ? { generation } : {}),
+    ...(purpose === "conversation" || purpose === "work" ? { purpose } : {}),
     host: raw.host.trim(),
     origin: raw.origin.trim(),
     automaticWriteOwner: raw.automaticWriteOwner.trim(),

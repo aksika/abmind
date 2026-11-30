@@ -14,7 +14,7 @@ import { requirePrimaryUserId } from "../src/user-utils.js";
 import { getMemoryClient, closeClient } from "../src/backend-factory.js";
 import { MemoryManager, getMemoryDb } from "../src/memory-manager.js";
 import { SleepDataAccess } from "../src/sleep-data-access.js";
-import { CONSUMED_SESSION_SQL } from "../src/sleep/coverage.js";
+import { CONSUMED_SESSION_SQL } from "../src/sleep/session-classification.js";
 import { hooksDisabled, logHookError, readStdinJson, ensureHooksDir } from "../src/hook-helpers.js";
 import { abmindHooksDir, extractionPendingPath, extractionFailuresPath } from "../src/mem-paths.js";
 import { readdirSync, statSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs";

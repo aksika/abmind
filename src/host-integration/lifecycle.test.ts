@@ -236,6 +236,46 @@ describe("HostMemoryLifecycle", () => {
       }
     });
 
+    it("stores work-purpose turns under the owner work prefix", () => {
+      const result = lifecycle.completeTurn({
+        identity: makeIdentity({ purpose: "work" }),
+        user: { content: "Refactor the scheduler" },
+        assistant: { content: "Moved the timer behind the queue" },
+      });
+
+      expect(result.status).toBe("recorded");
+      const workMsgs = mm.loadRecentMessages(principalA, "work:conv-a", 10);
+      expect(workMsgs.map((m) => m.content)).toEqual([
+        "Refactor the scheduler",
+        "Moved the timer behind the queue",
+      ]);
+      expect(mm.loadRecentMessages(principalA, convA, 10)).toHaveLength(0);
+    });
+
+    it("defaults a missing purpose to conversation", () => {
+      const result = lifecycle.completeTurn({
+        identity: makeIdentity(),
+        user: { content: "Hello" },
+      });
+
+      expect(result.status).toBe("recorded");
+      expect(mm.loadRecentMessages(principalA, convA, 10)).toHaveLength(1);
+      expect(mm.loadRecentMessages(principalA, "work:conv-a", 10)).toHaveLength(0);
+    });
+
+    it("rejects an invalid purpose instead of coercing it", () => {
+      const result = lifecycle.completeTurn({
+        identity: makeIdentity({ purpose: "code" as never }),
+        user: { content: "Hello" },
+      });
+
+      expect(result.status).toBe("failed");
+      if (result.status === "failed") {
+        expect(result.diagnostic.code).toBe("INVALID_PURPOSE");
+      }
+      expect(mm.loadRecentMessages(principalA, convA, 10)).toHaveLength(0);
+    });
+
     it("non-owner returns skipped with zero writes", () => {
       const nonOwner = new HostMemoryLifecycle(mm, { writerId: "other-adapter" });
       const result = nonOwner.completeTurn({
@@ -458,6 +498,20 @@ describe("HostMemoryLifecycle", () => {
         status: "skipped",
         reason: "already_captured",
       });
+    });
+
+    it("keeps a work checkpoint on its base work conversation", async () => {
+      const result = await lifecycle.checkpoint({
+        identity: makeIdentity({ purpose: "work", generation: 1 }),
+        messages: [{ role: "user", content: "pre-compress evidence" }],
+      });
+
+      expect(result.status).toBe("checkpointed");
+      if (result.status === "checkpointed") {
+        const db = getMemoryDb(mm)!;
+        const row = db.prepare("SELECT session_id FROM messages WHERE id = ?").get(result.messageIds[0]!) as { session_id: string };
+        expect(row.session_id).toBe("work:conv-a:precompress:exec-1:g1");
+      }
     });
 
     it("rejects a malformed generation instead of coercing it", async () => {

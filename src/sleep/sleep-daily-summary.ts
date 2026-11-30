@@ -147,8 +147,9 @@ import { writeFileSync, mkdirSync, readFileSync, readdirSync, unlinkSync, exists
 import { randomUUID } from "node:crypto";
 import { join, dirname, relative, resolve } from "node:path";
 import { sanitizeForSummary } from "../media-sanitizer.js";
-import { scopeOfSession, mergeExcluded } from "./coverage.js";
+import { mergeExcluded } from "./coverage.js";
 import type { CoverageInterval, ExcludedInterval, ScopedInterval } from "./coverage.js";
+import { CONVERSATION_SESSION_SQL, WORK_SESSION_SQL, purposeOfSession, scopeOfSession } from "./session-classification.js";
 import { logInfo, logWarn, logDebug } from "../mem-logger.js";
 import { redactSecrets } from "../redact-secrets.js";
 import type Database from "better-sqlite3";
@@ -202,27 +203,27 @@ export class LLMUnavailableError extends Error {
   }
 }
 
-/** Session filter: Main (A) + Code (C) + pre-migration messages. */
-const SESSION_FILTER_A = "AND (session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\')";
-const SESSION_FILTER_C = "AND session_id LIKE '%\\_C\\_%' ESCAPE '\\'";
-
-/** Read Main (A) messages since watermark. */
-export function readMessages(db: Database.Database, userId: string, watermarkTs: number): Message[] {
+/** Read conversation-purpose messages since watermark. */
+export function readConversationMessages(db: Database.Database, userId: string, watermarkTs: number): Message[] {
   return db.prepare(
-    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? ${SESSION_FILTER_A} ORDER BY timestamp ASC`,
+    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? AND ${CONVERSATION_SESSION_SQL} ORDER BY timestamp ASC`,
   ).all(userId, watermarkTs) as Message[];
 }
 
-/** Read Code (C) messages since watermark. */
-export function readCodeMessages(db: Database.Database, userId: string, watermarkTs: number): Message[] {
+/** Read work-purpose messages since watermark. */
+export function readWorkMessages(db: Database.Database, userId: string, watermarkTs: number): Message[] {
   return db.prepare(
-    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? ${SESSION_FILTER_C} ORDER BY timestamp ASC`,
+    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? AND ${WORK_SESSION_SQL} ORDER BY timestamp ASC`,
   ).all(userId, watermarkTs) as Message[];
 }
 
-/** Format messages for the prompt. */
+/** Format messages for the prompt. Purpose tags survive batching, where
+ *  section headings do not. */
 function formatMessages(messages: Message[]): string {
-  return messages.map(m => `[${m.role}] ${sanitizeForSummary(m.content)}`).join("\n").trim();
+  return messages
+    .map(m => `[${purposeOfSession(m.session_id)}] [${m.role}] ${sanitizeForSummary(m.content)}`)
+    .join("\n")
+    .trim();
 }
 
 /** Chunk messages into batches by token budget. */
@@ -278,12 +279,12 @@ function buildPrompt(previousSummary: string | null, messagesText: string): stri
 
   return `${summarySection}
 
-Here are the next messages (chronological):
+Here are the next messages (chronological), each tagged with its session purpose:
 ---
 ${messagesText}
 ---
 
-Update the summary incorporating these new messages.
+Update the summary incorporating these new messages. Respect the section guidance: work sessions contribute what happened, durable technical lessons, and decisions only; never carry personal facts, preferences, emotions, or dream-question material from work sessions.
 
 MUST PRESERVE:
 - Topics discussed and their outcomes
@@ -333,8 +334,8 @@ export async function buildDailySummary(
   sendPrompt: SendPromptFn,
   config: DailySummaryConfig,
 ): Promise<DailySummaryResult | null> {
-  const rawMain = readMessages(db, config.userId, config.watermarkTs);
-  const rawCode = readCodeMessages(db, config.userId, config.watermarkTs);
+  const rawConversation = readConversationMessages(db, config.userId, config.watermarkTs);
+  const rawWork = readWorkMessages(db, config.userId, config.watermarkTs);
 
   // Filter garbage-marked messages
   const garbageIds = loadGarbageIds(config.memoryDir);
@@ -352,25 +353,25 @@ export async function buildDailySummary(
     }
     return false;
   };
-  const mainMessages = rawMain.filter(m => !isExcluded(m));
-  const codeMessages = rawCode.filter(m => !isExcluded(m));
-  const messages = [...mainMessages, ...codeMessages].sort((a, b) => a.timestamp - b.timestamp);
+  const conversationMessages = rawConversation.filter(m => !isExcluded(m));
+  const workMessages = rawWork.filter(m => !isExcluded(m));
+  const messages = [...conversationMessages, ...workMessages].sort((a, b) => a.timestamp - b.timestamp);
   const excluded = mergeExcluded(excludedMarks);
 
   if (messages.length === 0) {
-    logInfo(TAG, `No messages to summarize (${rawMain.length + rawCode.length} raw, ${garbageIds.size} garbage filtered)`);
+    logInfo(TAG, `No messages to summarize (${rawConversation.length + rawWork.length} raw, ${garbageIds.size} garbage filtered)`);
     return null;
   }
 
-  logInfo(TAG, `Processing ${messages.length} messages (main=${mainMessages.length}, code=${codeMessages.length})`);
+  logInfo(TAG, `Processing ${messages.length} messages (conversation=${conversationMessages.length}, work=${workMessages.length})`);
 
-  // Build type-sectioned formatted content for the prompt
+  // Build purpose-sectioned formatted content for the prompt.
   const sections: string[] = [];
-  if (mainMessages.length > 0) {
-    sections.push(`--- Main sessions ---\nExtract: facts, preferences, emotions, personal decisions\n\n${formatMessages(mainMessages)}`);
+  if (conversationMessages.length > 0) {
+    sections.push(`--- Conversation sessions ---\nExtract: facts, preferences, emotions, personal decisions, open loops\n\n${formatMessages(conversationMessages)}`);
   }
-  if (codeMessages.length > 0) {
-    sections.push(`--- Code sessions ---\nExtract: architecture decisions, patterns learned, recurring bugs, tooling choices\n\n${formatMessages(codeMessages)}`);
+  if (workMessages.length > 0) {
+    sections.push(`--- Work sessions ---\nExtract: what happened plus durable technical lessons and decisions only; no personal facts, preferences, emotions, or dream-question material\n\n${formatMessages(workMessages)}`);
   }
 
   // Estimate total tokens

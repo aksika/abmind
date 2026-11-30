@@ -19,7 +19,8 @@ import type Database from "better-sqlite3";
 import { classifyTurn } from "../turn-classifier.js";
 import { groupExchangesByTopic } from "../personal-episodes.js";
 import type { EpisodeInput } from "../personal-episodes.js";
-import { groupExchanges, isEligiblePersonalSession, loadPrincipalMessages } from "../personal-exchanges.js";
+import { groupExchanges, loadPrincipalMessages } from "../personal-exchanges.js";
+import { isConsumedSleepSession } from "./session-classification.js";
 import type { PersonalExchange } from "../personal-exchanges.js";
 import { isPersonalReady } from "../personal-schema.js";
 import type { PrivateMemoryMutationStore } from "../private-memory-mutation-store.js";
@@ -115,7 +116,7 @@ interface CandidateSet {
  * is the catch-up backlog.
  */
 function loadCandidates(db: Database.Database, principal: string, ceiling: number): CandidateSet {
-  const rows = loadPrincipalMessages(db, principal).filter(r => isEligiblePersonalSession(r.session_id));
+  const rows = loadPrincipalMessages(db, principal).filter(r => isConsumedSleepSession(r.session_id));
   const tsById = new Map<number, number>();
   for (const row of rows) tsById.set(row.id, row.timestamp);
   const bound = loadBoundUserTurns(db, principal);

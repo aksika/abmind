@@ -509,6 +509,7 @@ interface ExecutionIdentity {
   conversationId: string;     // durable host conversation → message sessionId
   executionId: string;        // one active run/attachment
   parentExecutionId?: string; // delegation/fork lineage (optional)
+  purpose?: "conversation" | "work"; // Dreamy policy; absent means conversation
   host: string;               // adapter family (e.g. "abmind-cli-hooks")
   origin: string;             // why the execution exists (e.g. "interactive")
   automaticWriteOwner: string; // who may auto-capture turns
@@ -516,7 +517,12 @@ interface ExecutionIdentity {
 ```
 
 Validation trims whitespace and rejects empty or control-character-bearing
-identifiers. Use `validateIdentity()` at the adapter boundary.
+identifiers. `purpose` is a closed two-value declaration; any other value is
+rejected, never coerced. Work-purpose turns are stored under abmind's
+owner-owned `work:` session prefix. Conversation sessions run the full Dreamy
+pipeline; work sessions contribute an episodic summary plus durable technical
+lessons and decisions, without personal facts or dream questions. Use
+`validateIdentity()` at the adapter boundary.
 
 ### Automatic-write ownership
 

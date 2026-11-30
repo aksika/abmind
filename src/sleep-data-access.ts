@@ -6,7 +6,7 @@
 
 import type Database from "better-sqlite3";
 import { requirePrimaryUserId, assertPrimaryMemoryOwner, assertSnapshotOwner } from "./user-utils.js";
-import { CONSUMED_SESSION_SQL } from "./sleep/coverage.js";
+import { CONSUMED_SESSION_SQL } from "./sleep/session-classification.js";
 import { isPersonalReady } from "./personal-schema.js";
 import { servingGeneration } from "./recall-projection-build.js";
 import { isSuppressedByForget } from "./personal-forget.js";
@@ -38,11 +38,6 @@ function messageSuppressed(db: Database.Database, owner: string, messageId: numb
     return true; // fail closed, as for durables
   }
 }
-
-/** Conversational sessions sleep reads as owner conversation: main (A) and
- *  chat (C) sessions, plus session ids without the host type infix. Shared
- *  by extraction input and the #1965 answer window. */
-const CONVERSATION_SESSION_SQL = `(session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id LIKE '%\\_C\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\')`;
 
 export class SleepDataAccess {
   constructor(
@@ -98,12 +93,12 @@ export class SleepDataAccess {
     return 1;
   }
 
-  getMessagesAfter(afterTs: number, userId?: string): Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number }> {
+  getMessagesAfter(afterTs: number, userId?: string): Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number; session_id: string }> {
     const userFilter = userId ? " AND user_id = ?" : "";
     const params: unknown[] = userId ? [afterTs, userId] : [afterTs];
     return this.db.prepare(
-      `SELECT id, role, content, emotion_score, timestamp FROM messages WHERE timestamp > ?${userFilter} AND ${CONVERSATION_SESSION_SQL} ORDER BY timestamp`,
-    ).all(...params) as Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number }>;
+      `SELECT id, role, content, emotion_score, timestamp, session_id FROM messages WHERE timestamp > ?${userFilter} AND ${CONSUMED_SESSION_SQL} ORDER BY timestamp`,
+    ).all(...params) as Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number; session_id: string }>;
   }
 
   getShortMessageCount(): number {
@@ -120,7 +115,8 @@ export class SleepDataAccess {
    * only for the current primary and only through this run's proven coverage
    * ceiling (#1860); existing watermarks may predate the claim ledger or have
    * been advanced for another principal. `[SYSTEM` rows remain an explicit
-   * content-based exclusion. Other principals and session types are retained.
+   * content-based exclusion. Other principals and known non-conversation
+   * writers are retained.
    *
    * #1930 C3: every automatic deletion route enforces the single
    * coverage/evidence-aware owner predicate. Personal automatic pruning is
@@ -302,10 +298,10 @@ export class SleepDataAccess {
     return rows.filter((r) => !suppressed(this.db, userId, r.id));
   }
 
-  /** #1965: owner conversation messages after a question was asked, both
-   *  roles, oldest first and bounded. Uses the same conversational-session
-   *  filter as extraction so delegated/sub-agent prompts never count as the
-   *  owner's answer; forget-suppressed messages are never rendered. */
+  /** #1965: owner messages after a question was asked, both roles, oldest
+   *  first and bounded. Uses the same consumed-session filter as extraction;
+   *  delegated/sub-agent prompts are excluded at write time, not by id shape.
+   *  Forget-suppressed messages are never rendered. */
   getQuestionMessages(
     userId: string,
     afterTs: number,
@@ -316,7 +312,7 @@ export class SleepDataAccess {
       const rows = this.db.prepare(
         `SELECT id, role, content FROM messages
          WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
-           AND ${CONVERSATION_SESSION_SQL}
+           AND ${CONSUMED_SESSION_SQL}
          ORDER BY id ASC LIMIT ?`,
       ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
       return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
@@ -325,9 +321,9 @@ export class SleepDataAccess {
     }
   }
 
-  /** #1925: the run's owner conversation window for open-loop review, both
-   *  roles, oldest first and bounded. Same conversational-session filter and
-   *  forget suppression as extraction/answer evidence. */
+  /** #1925: the run's owner message window for open-loop review, both roles,
+   *  oldest first and bounded. Same consumed-session filter and forget
+   *  suppression as extraction/answer evidence. */
   getOpenLoopWindowMessages(
     userId: string,
     afterTs: number,
@@ -338,7 +334,7 @@ export class SleepDataAccess {
       const rows = this.db.prepare(
         `SELECT id, role, content FROM messages
          WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
-           AND ${CONVERSATION_SESSION_SQL}
+           AND ${CONSUMED_SESSION_SQL}
          ORDER BY id ASC LIMIT ?`,
       ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
       return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
