@@ -40,6 +40,12 @@ function makeDiagnostic(operation: string, code: string, message: string): HostD
 /** A completed sleep is the refresh trigger; partial runs also refreshed. */
 const REFRESHING_SLEEP_STATUSES: ReadonlySet<string> = new Set(["completed", "partial"]);
 
+/** A version abmind never issued (malformed or foreign) reads as older than
+ * every sleep: the host gets one refresh and then holds a real version. */
+function parseContextVersion(contextVersion: string): number {
+  return /^\d{1,16}$/.test(contextVersion) ? Number(contextVersion) : 0;
+}
+
 export class HostMemoryLifecycle {
   private memory: MemoryManager;
   private options: HostLifecycleOptions;
@@ -157,7 +163,15 @@ export class HostMemoryLifecycle {
     return run.finishedAt ?? null;
   }
 
+  /** The opaque owner-file version a host keeps: the `finishedAt` of the last
+   * refreshing run, or "0" before any. Callers read the marker before the owner
+   * files, so the files a version travels with are never older than it. */
+  private contextVersionFor(marker: number | null): string {
+    return marker === null ? "0" : String(marker);
+  }
+
   private fullSessionBlocks(identity: ExecutionIdentity, maxChars: number, modelContextTokens?: number): SessionContextBlocks {
+    const version = this.contextVersionFor(this.currentSleepMarker());
     // The same composition behind assembleSessionContext; this method only
     // projects it into the universal blocks and owner-gates the owner files.
     const composed = composeSessionContext(this.memory, identity.principalId, {
@@ -170,6 +184,7 @@ export class HostMemoryLifecycle {
       ...ownerFiles,
       recall: composed.recall,
       wakeUp: composed.wakeUp,
+      version,
     };
   }
 
@@ -197,7 +212,21 @@ export class HostMemoryLifecycle {
     state.advanceMarker(identity, marker);
     const blocks = this.ownerFileBlocks(identity.principalId);
     if (!blocks.profile && !blocks.notes && !blocks.coreFacts) return undefined;
-    return blocks;
+    return { ...blocks, version: this.contextVersionFor(marker) };
+  }
+
+  /**
+   * #1968 deviation: refresh decided from the version the host holds, with no
+   * daemon session state. Idle expiry, a daemon restart, or the startSession of
+   * a resumed session therefore cannot hide a newer sleep from a host whose
+   * placed owner files predate it.
+   */
+  private refreshFromVersion(identity: ExecutionIdentity, contextVersion: string): SessionRefresh | undefined {
+    const marker = this.currentSleepMarker();
+    if (marker === null || marker <= parseContextVersion(contextVersion)) return undefined;
+    const blocks = this.ownerFileBlocks(identity.principalId);
+    if (!blocks.profile && !blocks.notes && !blocks.coreFacts) return undefined;
+    return { ...blocks, version: this.contextVersionFor(marker) };
   }
 
   private mergeToolSummaries(identity: ExecutionIdentity, executionId: string, inline: readonly ToolSummaryInput[] | undefined): ToolSummary[] {
@@ -321,7 +350,9 @@ export class HostMemoryLifecycle {
         ...(input.capacity !== undefined ? { capacity: { ...input.capacity } } : {}),
       });
 
-      const refresh = this.refreshFor(identity);
+      const refresh = input.contextVersion !== undefined
+        ? this.refreshFromVersion(identity, input.contextVersion)
+        : this.refreshFor(identity);
       return { packet, diagnostics: allDiags, ...(refresh !== undefined ? { refresh } : {}) };
     } catch (err) {
       return this.fail<PrepareTurnResult>("prepareTurn", err, {

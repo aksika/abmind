@@ -112,13 +112,15 @@ describe("#1968 reference harness journey", () => {
     const db = getMemoryDb(manager)!;
     expect(buildRecallProjection(db, USER, { verifiedBackup: true }).ok).toBe(true);
 
-    // 3. Auto recall on a genuine user turn.
+    // 3. Auto recall on a genuine user turn, passing back the placed version.
     const automatic = await client.lifecycle.prepareTurn({
       identity: identity({ executionId: "turn-auto" }),
       prompt: "when does the harbor ferry leave?",
+      contextVersion: started.blocks?.version,
     });
     expect(automatic.packet.status).not.toBe("unavailable");
     expect(automatic.packet.text).toContain("harbor ferry");
+    expect(automatic.refresh).toBeUndefined();
 
     // 4. Manual recall through the shared tool is explicit.
     const manual = await handleMemoryRecallTool(

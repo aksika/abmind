@@ -70,6 +70,11 @@ export interface SessionContextBlocks {
   /** Session-start history for this principal. */
   recall: string;
   wakeUp: string;
+  /** Opaque version of the owner files above. A host that keeps the version
+   * of the owner files it placed and passes it back as
+   * `PrepareTurnInput.contextVersion` gets `refresh` after any newer sleep,
+   * across idle gaps, daemon restarts and session resumes. */
+  version: string;
 }
 
 export type StartSessionResult =
@@ -94,6 +99,9 @@ export interface SessionRefresh {
   profile: string;
   notes: string;
   coreFacts: string;
+  /** Opaque version of these owner files; the host keeps it in place of the
+   * version it held (see `SessionContextBlocks.version`). */
+  version: string;
 }
 
 export interface PrepareTurnInput {
@@ -113,6 +121,10 @@ export interface PrepareTurnInput {
   };
   /** Genuine user turn unless the host declares scheduled or synthetic. */
   turn?: TurnFacts;
+  /** The `version` of the owner files the host last placed, from
+   * `startSession` blocks or a `refresh`. When present, refresh is decided
+   * from it alone; absent keeps the daemon session-state rule. */
+  contextVersion?: string;
 }
 
 export interface PrepareTurnResult {

@@ -674,7 +674,7 @@ describe("HostMemoryLifecycle", () => {
 
       run = { status: "completed", finishedAt: 2000 };
       const first = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "after sleep" });
-      expect(first.refresh).toEqual({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
+      expect(first.refresh).toMatchObject({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
 
       const second = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "later" });
       expect(second.refresh).toBeUndefined();
@@ -693,7 +693,40 @@ describe("HostMemoryLifecycle", () => {
       expect(first.refresh).toBeUndefined();
       run = { status: "completed", finishedAt: 4000 };
       const second = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "second" });
-      expect(second.refresh).toEqual({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
+      expect(second.refresh).toMatchObject({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
+    });
+
+    it("a host-held context version refreshes after idle expiry, a daemon restart or a resume", async () => {
+      makeCoreFiles();
+      let run: SleepMarkerRun | null = { status: "completed", finishedAt: 5000 };
+      const before = new HostMemoryLifecycle(mm, {
+        writerId: ownerId,
+        sessionState: new HostSessionStateStore(),
+        lastSleepRun: () => run,
+      });
+      const started = await before.startSession({ identity: makeIdentity(), maxChars: 500, fullContext: true });
+      const placed = started.ok ? started.blocks?.version : undefined;
+      expect(placed).toBeDefined();
+
+      // A sleep finishes while the daemon forgets the session: a fresh state
+      // store stands in for idle expiry or a restart, and the resumed host's
+      // startSession records the newer run as already seen.
+      run = { status: "completed", finishedAt: 6000 };
+      const after = new HostMemoryLifecycle(mm, {
+        writerId: ownerId,
+        sessionState: new HostSessionStateStore(),
+        lastSleepRun: () => run,
+      });
+      await after.startSession({ identity: makeIdentity(), maxChars: 500, reason: "resume" });
+      const first = await after.prepareTurn({ identity: makeIdentity(), prompt: "resumed", contextVersion: placed });
+      expect(first.refresh).toMatchObject({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
+
+      const second = await after.prepareTurn({
+        identity: makeIdentity(),
+        prompt: "later",
+        contextVersion: first.refresh?.version,
+      });
+      expect(second.refresh).toBeUndefined();
     });
 
     it("observeTool summaries become one marked row after the unchanged reply", async () => {

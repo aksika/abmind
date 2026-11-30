@@ -227,6 +227,10 @@ function validateLifecyclePrepareTurnPayload(payload: unknown): string | null {
       return "turn.kind must be user, scheduled, or synthetic";
     }
   }
+  if (p.contextVersion !== undefined
+    && (typeof p.contextVersion !== "string" || p.contextVersion.length > 64)) {
+    return "contextVersion must be a string within 64 chars";
+  }
   return null;
 }
 
