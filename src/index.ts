@@ -118,8 +118,8 @@ export { issueContinuation, resumeContinuation, resetContinuationsForTests } fro
 export { DreamQuestionStore } from "./dream-question-store.js";
 export type {
   DreamQuestionStatus, DreamQuestionWireProjection, StoredDreamQuestionProjection,
-  InsertCandidateInput, InsertCandidateResult, NextPendingResult, ListResult,
-  MarkAskedResult, DismissResult,
+  InsertCandidateInput, InsertCandidateResult, ListResult,
+  DismissResult, OfferedDreamQuestion, AskedDreamQuestion, CloseAnsweredResult,
 } from "./dream-question-store.js";
 
 // ── Sleep (public entry points only) ────────────────────────────────────────
@@ -255,7 +255,7 @@ export {
   signHello, verifyHello, signRequest, verifyRequestSignature,
   generateSigningKey, deriveVerifyKey, verifyCertificatePin,
   NonceStore, RequestOutbox, RemoteAudit,
-  loadEndpointConfig, loadEnrollments, loadGrants, loadClientProfiles,
+  loadEndpointConfig, loadEnrollments, loadGrants, loadGrantsWithDrops, loadClientProfiles,
   resolveRemoteContext, isMethodAllowed,
   makeDefaultGrant, DEFAULT_REMOTE_GRANT_METHODS,
   AUDIT_MAX_RECORD_BYTES, AUDIT_MAX_FILE_BYTES,
@@ -267,7 +267,7 @@ export {
   type NonceClaimResultReplay, type NonceClaimResultStoreError,
   type OutboxEntryV2, type OutboxFile, type TerminalUnknownRecord,
   type RemoteEndpointConfig, type RemoteEnrollmentV1,
-  type RemoteGrantV1, type RemoteClientProfileV1, type RemoteConfig,
+  type RemoteGrantV1, type RemoteClientProfileV1, type RemoteConfig, type GrantDrop,
   type RemoteAuditRecordV1,
   type AbmindRouteState, type AbmindRouteReasonCode,
   type AbmindRouteSnapshotV1, type AbmindDeliveryState,

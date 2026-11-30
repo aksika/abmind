@@ -31,6 +31,19 @@ function suppressed(db: Database.Database, owner: string, durableId: number): bo
   }
 }
 
+function messageSuppressed(db: Database.Database, owner: string, messageId: number): boolean {
+  try {
+    return isSuppressedByForget(db, owner, { messageId });
+  } catch {
+    return true; // fail closed, as for durables
+  }
+}
+
+/** Conversational sessions sleep reads as owner conversation: main (A) and
+ *  chat (C) sessions, plus session ids without the host type infix. Shared
+ *  by extraction input and the #1965 answer window. */
+const CONVERSATION_SESSION_SQL = `(session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id LIKE '%\\_C\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\')`;
+
 export class SleepDataAccess {
   constructor(
     private readonly db: Database.Database,
@@ -89,7 +102,7 @@ export class SleepDataAccess {
     const userFilter = userId ? " AND user_id = ?" : "";
     const params: unknown[] = userId ? [afterTs, userId] : [afterTs];
     return this.db.prepare(
-      `SELECT id, role, content, emotion_score, timestamp FROM messages WHERE timestamp > ?${userFilter} AND (session_id LIKE '%\\_A\\_%' ESCAPE '\\' OR session_id LIKE '%\\_C\\_%' ESCAPE '\\' OR session_id = '' OR session_id NOT LIKE '%\\_%\\_%' ESCAPE '\\') ORDER BY timestamp`,
+      `SELECT id, role, content, emotion_score, timestamp FROM messages WHERE timestamp > ?${userFilter} AND ${CONVERSATION_SESSION_SQL} ORDER BY timestamp`,
     ).all(...params) as Array<{ id: number; role: string; content: string; emotion_score: number | null; timestamp: number }>;
   }
 
@@ -188,11 +201,11 @@ export class SleepDataAccess {
   getContradictionEvidence(
     userId: string,
     sinceTs: number,
-  ): Array<{ id: number; content: string; memory_type: string; revision: number }> {
-    let rows: Array<{ id: number; content: string; memory_type: string; revision: number; created_at: number; updated_at: number }>;
+  ): Array<{ id: number; content: string; memory_type: string; revision: number; authority: string }> {
+    let rows: Array<{ id: number; content: string; memory_type: string; revision: number; authority: string; created_at: number; updated_at: number }>;
     try {
       rows = this.db.prepare(
-        `SELECT id, content, memory_type, revision, created_at, updated_at
+        `SELECT id, content, memory_type, revision, authority, created_at, updated_at
          FROM long_term_memories
          WHERE user_id = ? AND ${durableEligibilitySql()} AND memory_type != 'observation'
            AND (created_at >= ? OR updated_at >= ?)
@@ -287,6 +300,68 @@ export class SleepDataAccess {
       return [];
     }
     return rows.filter((r) => !suppressed(this.db, userId, r.id));
+  }
+
+  /** #1965: owner conversation messages after a question was asked, both
+   *  roles, oldest first and bounded. Uses the same conversational-session
+   *  filter as extraction so delegated/sub-agent prompts never count as the
+   *  owner's answer; forget-suppressed messages are never rendered. */
+  getQuestionMessages(
+    userId: string,
+    afterTs: number,
+    limit = 20,
+  ): Array<{ id: number; role: string; content: string }> {
+    const bounded = Math.max(1, Math.min(20, Math.floor(limit)));
+    try {
+      const rows = this.db.prepare(
+        `SELECT id, role, content FROM messages
+         WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
+           AND ${CONVERSATION_SESSION_SQL}
+         ORDER BY id ASC LIMIT ?`,
+      ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
+      return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
+    } catch {
+      return [];
+    }
+  }
+
+  /** #1925: the run's owner conversation window for open-loop review, both
+   *  roles, oldest first and bounded. Same conversational-session filter and
+   *  forget suppression as extraction/answer evidence. */
+  getOpenLoopWindowMessages(
+    userId: string,
+    afterTs: number,
+    limit = 60,
+  ): Array<{ id: number; role: string; content: string }> {
+    const bounded = Math.max(1, Math.min(60, Math.floor(limit)));
+    try {
+      const rows = this.db.prepare(
+        `SELECT id, role, content FROM messages
+         WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
+           AND ${CONVERSATION_SESSION_SQL}
+         ORDER BY id ASC LIMIT ?`,
+      ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
+      return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
+    } catch {
+      return [];
+    }
+  }
+
+  /** #1965: eligible durable contents for an asked question's pair. */
+  getDurableContents(
+    userId: string,
+    ids: readonly number[],
+  ): Array<{ id: number; content: string; memory_type: string; revision: number }> {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => "?").join(",");
+    try {
+      return this.db.prepare(
+        `SELECT id, content, memory_type, revision FROM long_term_memories
+         WHERE user_id = ? AND ${durableEligibilitySql()} AND id IN (${placeholders})`,
+      ).all(userId, ...ids) as Array<{ id: number; content: string; memory_type: string; revision: number }>;
+    } catch {
+      return [];
+    }
   }
 
   /** Owner-scoped durable pair read for ask-candidate evaluation. */

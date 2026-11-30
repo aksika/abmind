@@ -87,6 +87,7 @@ Env vars:
           packet = await client.privateMemory.recall({
             contract: OWNED_RECALL_CONTRACT,
             profile: "recall_fast",
+            intent: "automatic",
             identity: { principal, conversation: sessionKey, execution: sessionKey, host: "abmind-cli-hooks" },
             rawTurn: prompt!,
             capacity,
@@ -95,6 +96,7 @@ Env vars:
           packet = await client.recall({
             contract: OWNED_RECALL_CONTRACT,
             profile: "recall_fast",
+            intent: "automatic",
             identity: { principal, conversation: sessionKey, execution: sessionKey, host: "abmind-cli-hooks" },
             rawTurn: prompt!,
             capacity,

@@ -27,6 +27,7 @@ import type {
 import type { ObservationInput, ObservationReceipt } from "./host-integration/observations.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
 import type { DreamQuestionStatus, DreamQuestionWireProjection } from "./dream-question-store.js";
+import type { MemoryActionProjection, MemoryActionState } from "./memory-action-store.js";
 import type { DoctorCheckResult, DoctorRepairAction, DoctorRepairResult } from "./abmind-protocol.js";
 import type { AbmindRouteSnapshotV1 } from "./remote/route-contract.js";
 
@@ -76,12 +77,15 @@ export interface AbmindPrivateMemoryApi {
   getCoreKnowledge(input: { userId: string }): Promise<string>;
   /** #1384 — safe owner-composed model context (primary-owner gated). */
   modelContext(input: { userId: string }): Promise<{ text: string; memoryTest: boolean }>;
-  // #1515: owner-scoped durable Dreamy clarification questions.
+  // #1515/#1965: owner-scoped durable Dreamy clarification questions.
   dreamQuestions: {
-    nextPending(userId: string): Promise<DreamQuestionWireProjection | null>;
     list(userId: string, status?: DreamQuestionStatus, limit?: number): Promise<{ questions: DreamQuestionWireProjection[] }>;
-    markAsked(input: { userId: string; questionId: string; deliveryKey: string }, idempotencyKey?: string): Promise<{ status: "asked" | "not_found" | "conflict" }>;
     dismiss(input: { userId: string; questionId: string }, idempotencyKey?: string): Promise<{ status: "dismissed" | "not_found" | "already_terminal" }>;
+  };
+  // #1925: owner-scoped open-loop actions (list/dismiss only).
+  actions: {
+    list(input: { userId: string; status?: MemoryActionState; kind?: string; limit?: number; all?: boolean }): Promise<{ actions: MemoryActionProjection[] }>;
+    dismiss(input: { userId: string; actionId: string }, idempotencyKey?: string): Promise<{ status: "dismissed" | "not_found" | "already_terminal" }>;
   };
 }
 
@@ -197,10 +201,12 @@ export class AbmindClient {
       getCoreKnowledge: (p) => this.call("private.getCoreKnowledge", p),
       modelContext: (p) => this.call("private.modelContext", p),
       dreamQuestions: {
-        nextPending: (userId) => this.call("private.dreamQuestions.nextPending", { userId }),
         list: (userId, status, limit) => this.call("private.dreamQuestions.list", { userId, status, limit }),
-        markAsked: (p, key) => this.call("private.dreamQuestions.markAsked", p, key),
         dismiss: (p, key) => this.call("private.dreamQuestions.dismiss", p, key),
+      },
+      actions: {
+        list: (p) => this.call("private.actions.list", p),
+        dismiss: (p, key) => this.call("private.actions.dismiss", p, key),
       },
     };
 

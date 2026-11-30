@@ -11,6 +11,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import type Database from "better-sqlite3";
 import { getMemoryDb, getMemoryDir } from "./memory-manager.js";
 import type { MemoryManager } from "./memory-manager.js";
 import { personalSkipVerdict } from "./personal-recall.js";
@@ -31,6 +32,10 @@ import { runOwnedPipeline, anchorHashOf, OwnedPipelineCancelled } from "./owned-
 import type { OwnedPipelineItem } from "./owned-pipeline.js";
 import { resumeContinuation, issueContinuation } from "./owned-continuation.js";
 import { extractSignificantTerms } from "./trigram-search.js";
+import { DreamQuestionStore, DREAM_QUESTION_CYCLE_META_KEY } from "./dream-question-store.js";
+import { MemoryActionStore } from "./memory-action-store.js";
+import { metaGetInt } from "./meta-store.js";
+import { logWarn } from "./mem-logger.js";
 import type {
   OwnedRecallRequest,
   OwnedRecallPacket,
@@ -41,6 +46,69 @@ import type {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+const DREAM_QUESTION_SECTION_HEADER = "[Dreamy — memory maintenance]";
+const OPEN_LOOP_SECTION_HEADER = "[Open loop — follow-up]";
+
+function renderDreamQuestionSection(question: string): string {
+  return `${DREAM_QUESTION_SECTION_HEADER}\nDreamy needs the user's help with one memory. In this reply, ask the user:\n"${question}"`;
+}
+
+function renderOpenLoopSection(action: { text: string; condition: string | null; eligibleReason: string | null }): string {
+  const condition = action.condition ?? "";
+  const reason = action.eligibleReason ?? "its condition now holds";
+  return `${OPEN_LOOP_SECTION_HEADER}\nEarlier the user wanted to come back to this when it became relevant:\n"${action.text}" (when: ${condition}). It looks relevant now: ${reason}.\nIn this reply, briefly ask the user whether to pick it up.`;
+}
+
+type MaintenanceItem =
+  | { kind: "question"; id: string; section: string }
+  | { kind: "action"; id: string; section: string };
+
+/**
+ * #1925: one shared maintenance item per sleep cycle, appended to an automatic
+ * owner `recall_fast` packet. Dreamy questions take precedence; an eligible
+ * open loop is offered only when no question is pending. The boundary and both
+ * offer CASes run in one IMMEDIATE transaction. Skipped and no-hit packets
+ * still carry the section. Offer failure is logged and never fails recall.
+ */
+function withMaintenanceItem(
+  manager: MemoryManager,
+  db: Database.Database,
+  request: OwnedRecallRequest,
+  packet: OwnedRecallPacket,
+): OwnedRecallPacket {
+  if (request.profile !== "recall_fast" || request.intent !== "automatic") return packet;
+  const principal = request.identity.principal;
+  if (manager.getOwnerSnapshot() !== principal) return packet;
+  try {
+    const offered = db.transaction((): MaintenanceItem | null => {
+      const now = Date.now();
+      const boundary = metaGetInt(db, DREAM_QUESTION_CYCLE_META_KEY);
+      if (boundary !== null) {
+        if (new DreamQuestionStore(db).hasAskedSince(principal, boundary)) return null;
+        if (new MemoryActionStore(db).hasOfferedSince(principal, boundary)) return null;
+      }
+      const question = new DreamQuestionStore(db).offerInTransaction(principal, packet.packetId, now);
+      if (question !== null) {
+        return { kind: "question", id: question.id, section: renderDreamQuestionSection(question.question) };
+      }
+      const action = new MemoryActionStore(db, { now: () => now }).offerNextInTransaction(principal, packet.packetId, now);
+      if (action !== null) {
+        return { kind: "action", id: action.id, section: renderOpenLoopSection(action) };
+      }
+      return null;
+    }).immediate();
+    if (offered === null) return packet;
+    return {
+      ...packet,
+      text: packet.text.length > 0 ? `${packet.text}\n\n${offered.section}` : offered.section,
+      ...(offered.kind === "question" ? { dreamQuestionId: offered.id } : { actionId: offered.id }),
+    };
+  } catch (err) {
+    logWarn("owned-recall", `maintenance offer skipped: ${err instanceof Error ? err.message : String(err)}`);
+    return packet;
+  }
 }
 
 export interface OwnedRecallOptions {
@@ -189,11 +257,11 @@ export async function ownedRecall(
       skip = false;
     }
     if (skip) {
-      return {
+      return withMaintenanceItem(manager, db, request, {
         ...base, status: "skipped", items: [], text: "",
         stageOutcomes: { personal: { status: "completed", hitCount: 0, reason: "deterministic-skip" } },
         omissionReasons: [],
-      };
+      });
     }
   }
 
@@ -419,7 +487,7 @@ export async function ownedRecall(
     };
     serializedBytes = Buffer.byteLength(JSON.stringify(packet), "utf-8");
   }
-  return packet;
+  return withMaintenanceItem(manager, db, request, packet);
 }
 
 /**

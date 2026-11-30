@@ -16,6 +16,7 @@ import type Database from "better-sqlite3";
 import { DreamQuestionStore } from "../dream-question-store.js";
 import { redactSecrets } from "../redact-secrets.js";
 import { isSuppressedByForget } from "../personal-forget.js";
+import { localDate } from "../local-time.js";
 
 export interface AskCandidateContext {
   /** Retained step-05 response (vars.CONTRADICTION_AND_GRAPH_OUTPUT). */
@@ -27,6 +28,14 @@ export interface AskCandidateContext {
   newEvidenceRevisions: ReadonlyMap<number, number>;
   existingEvidenceRevisions: ReadonlyMap<number, number>;
   currentRunNewIds: ReadonlySet<number>;
+  /** Injected clock: "today" for valid_to eligibility and row timestamps. */
+  now?: () => number;
+}
+
+export interface AskCandidateSummary {
+  accepted: number;
+  /** Rejection counts keyed by bounded reason, in first-seen order. */
+  rejected: Array<{ reason: string; count: number }>;
 }
 
 export interface ParsedAskCandidate {
@@ -84,23 +93,28 @@ export function normalizeQuestion(raw: string): string | null {
  * canonicalized (memory_a_id = min, memory_b_id = max) and each revision is
  * mapped to its canonical id.
  */
-export function processAskCandidates(ctx: AskCandidateContext): number {
+export function processAskCandidates(ctx: AskCandidateContext): AskCandidateSummary {
   const candidates = parseAskLines(ctx.response);
+  const rejected = new Map<string, number>();
   let accepted = 0;
+  const reject = (reason: string): void => {
+    rejected.set(reason, (rejected.get(reason) ?? 0) + 1);
+  };
+  const todayStr = localDate(new Date((ctx.now ?? Date.now)()));
   for (const candidate of candidates) {
     if (accepted >= ASK_MAX_CANDIDATES_PER_RUN) break;
     const { oldId, newId } = candidate;
 
-    if (!Number.isSafeInteger(oldId) || !Number.isSafeInteger(newId)) continue;
-    if (oldId < 1 || newId < 1 || oldId === newId) continue;
+    if (!Number.isSafeInteger(oldId) || !Number.isSafeInteger(newId)) { reject("invalid id"); continue; }
+    if (oldId < 1 || newId < 1 || oldId === newId) { reject("invalid pair"); continue; }
     const expectedNewRevision = ctx.newEvidenceRevisions.get(newId);
     const expectedOldRevision = ctx.existingEvidenceRevisions.get(oldId);
-    if (expectedNewRevision === undefined || expectedOldRevision === undefined) continue;
-    if (!ctx.currentRunNewIds.has(newId)) continue;
+    if (expectedNewRevision === undefined || expectedOldRevision === undefined) { reject("unknown evidence"); continue; }
+    if (!ctx.currentRunNewIds.has(newId)) { reject("not current-run evidence"); continue; }
 
     const question = normalizeQuestion(candidate.question);
-    if (question === null) continue;
-    if (redactSecrets(question) !== question) continue;
+    if (question === null) { reject("invalid question shape"); continue; }
+    if (redactSecrets(question) !== question) { reject("secret-bearing question"); continue; }
 
     // One bounded statement over both current durable rows, owner-scoped.
     // #1937 D1: ids are long_term_memories ids, revisions are durable revisions.
@@ -114,11 +128,7 @@ export function processAskCandidates(ctx: AskCandidateContext): number {
     const byId = new Map(rows.map(r => [r.id, r]));
     const oldRow = byId.get(oldId);
     const newRow = byId.get(newId);
-    if (!oldRow || !newRow) continue;
-    const todayStr = (() => {
-      const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    })();
+    if (!oldRow || !newRow) { reject("evidence not found"); continue; }
     const rowOk = (id: number, r: { user_id: string; valid_to: string | null; superseded_by_id: number | null; classification: number; encrypted: number; sealed_format_version: number; revision: number }, expectedRevision: number): boolean => {
       if (r.user_id !== ctx.userId) return false;
       if (r.superseded_by_id !== null) return false;
@@ -132,7 +142,10 @@ export function processAskCandidates(ctx: AskCandidateContext): number {
       }
       return r.revision === expectedRevision;
     };
-    if (!rowOk(oldId, oldRow, expectedOldRevision) || !rowOk(newId, newRow, expectedNewRevision)) continue;
+    if (!rowOk(oldId, oldRow, expectedOldRevision) || !rowOk(newId, newRow, expectedNewRevision)) {
+      reject("stale or ineligible evidence");
+      continue;
+    }
 
     // Canonicalize pair and map each revision to the canonical id.
     const memoryAId = Math.min(oldId, newId);
@@ -143,7 +156,7 @@ export function processAskCandidates(ctx: AskCandidateContext): number {
     };
     const memoryARevision = revisionFor(memoryAId);
     const memoryBRevision = revisionFor(memoryBId);
-    if (memoryARevision === undefined || memoryBRevision === undefined) continue;
+    if (memoryARevision === undefined || memoryBRevision === undefined) { reject("unknown evidence"); continue; }
 
     const result = ctx.questionStore.insertCandidate({
       userId: ctx.userId,
@@ -155,6 +168,10 @@ export function processAskCandidates(ctx: AskCandidateContext): number {
       sourceRunId: ctx.runId,
     });
     if (result.accepted) accepted++;
+    else reject(result.reason);
   }
-  return accepted;
+  return {
+    accepted,
+    rejected: [...rejected.entries()].map(([reason, count]) => ({ reason, count })),
+  };
 }

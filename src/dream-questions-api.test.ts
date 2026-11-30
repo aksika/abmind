@@ -1,9 +1,10 @@
 /**
- * dream-questions-api.test.ts — #1515 private protocol API.
+ * dream-questions-api.test.ts — #1515/#1965 private protocol API.
  *
  * Proves validation/bounds, read-vs-mutation classification, required
- * idempotency, same-key replay, conflict behavior, and two-principal
- * isolation over AbmindService + the embedded client, with a real memory DB.
+ * idempotency, and two-principal isolation over AbmindService + the embedded
+ * client, with a real memory DB. Asking (offer) is abmind-owned and covered by
+ * the store and sleep E2E tests; the host protocol keeps only list/dismiss.
  */
 
 import { describe, it, expect, beforeAll } from "vitest";
@@ -17,8 +18,6 @@ import { createEmbeddedAbmind } from "./abmind-service-host.js";
 import { InjectableProcessIdentity } from "./abmind-owner-lease.js";
 import { MemoryManager, getMemoryDb } from "./memory-manager.js";
 import { loadMemoryConfig } from "./memory-config.js";
-import { EmbeddedTransport } from "./embedded-transport.js";
-import { AbmindClient } from "./abmind-client.js";
 import type { MemoryConfig } from "./memory-config.js";
 
 function makeContext(overrides?: Partial<ServiceCallContext>): ServiceCallContext {
@@ -114,21 +113,22 @@ function insertQuestion(
      VALUES (?, ?, ?, ?, 1, 1, ?, ?, 'run-1', 'contradiction-and-graph', ?, ?, ?, ?, ?)`,
   ).run(
     id, userId, memoryA, memoryB, "test question?", status, createdAt, createdAt + 7 * 86400_000,
-    opts?.askedAt ?? null, opts?.dismissedAt ?? null, opts?.deliveryKey ?? null,
+    opts?.askedAt ?? null, opts?.dismissedAt ?? null,
+    opts?.deliveryKey ?? (status === "asked" ? "packet:test" : null),
   );
 }
 
 describe("dreamQuestions protocol methods", () => {
-  it("registers all four methods with read/mutate classification and bounds", async () => {
+  it("registers only list and dismiss", async () => {
     const env = await setupApiEnv();
     try {
       const res = await env.service.handle(makeRequest("system.negotiate", {}), makeContext());
       expect(res.ok).toBe(true);
       if (res.ok) {
-        expect(res.result.methods).toContain("private.dreamQuestions.nextPending");
         expect(res.result.methods).toContain("private.dreamQuestions.list");
-        expect(res.result.methods).toContain("private.dreamQuestions.markAsked");
         expect(res.result.methods).toContain("private.dreamQuestions.dismiss");
+        expect(res.result.methods).not.toContain("private.dreamQuestions.nextPending");
+        expect(res.result.methods).not.toContain("private.dreamQuestions.markAsked");
       }
     } finally { env.cleanup(); }
   });
@@ -143,13 +143,10 @@ describe("dreamQuestions protocol methods", () => {
       const badStatus = await env.service.handle(makeRequest("private.dreamQuestions.list", { userId: "master", status: "bogus" }), makeContext());
       if (!badStatus.ok) expect(badStatus.error.code).toBe("validation_error");
 
-      const bigKey = await env.service.handle(makeRequest("private.dreamQuestions.markAsked", { userId: "master", questionId: "q", deliveryKey: "k".repeat(200) }, "idem-1"), makeContext());
-      if (!bigKey.ok) expect(bigKey.error.code).toBe("validation_error");
-
       const badQuestionId = await env.service.handle(makeRequest("private.dreamQuestions.dismiss", { userId: "master", questionId: "" }, "idem-2"), makeContext());
       if (!badQuestionId.ok) expect(badQuestionId.error.code).toBe("validation_error");
 
-      const noUser = await env.service.handle(makeRequest("private.dreamQuestions.nextPending", {}), makeContext());
+      const noUser = await env.service.handle(makeRequest("private.dreamQuestions.list", {}), makeContext());
       if (!noUser.ok) expect(noUser.error.code).toBe("validation_error");
     } finally { env.cleanup(); }
   });
@@ -170,12 +167,8 @@ describe("dreamQuestions protocol methods", () => {
 
       // "other" principal cannot see or mutate master's rows — not_found, no leakage.
       const otherCtx = makeContext({ principalId: "other" });
-      const otherNext = await env.service.handle(makeRequest("private.dreamQuestions.nextPending", { userId: "other" }), makeContext({ principalId: "other" }));
-      expect(otherNext.ok).toBe(true);
-      if (otherNext.ok) expect(otherNext.result).toBeNull();
-
       const otherAsked = await env.service.handle(
-        makeRequest("private.dreamQuestions.markAsked", { userId: "other", questionId: "q-master", deliveryKey: "k" }, "idem-other"),
+        makeRequest("private.dreamQuestions.dismiss", { userId: "other", questionId: "q-master" }, "idem-other"),
         otherCtx,
       );
       expect(otherAsked.ok).toBe(true);
@@ -191,32 +184,6 @@ describe("dreamQuestions protocol methods", () => {
     } finally { env.cleanup(); }
   });
 
-  it("markAsked CAS settles once and replays idempotently; conflicting key refuses", async () => {
-    const env = await setupApiEnv();
-    try {
-      const db = getMemoryDb(env.manager)!;
-      seedEvidence(db, 10);
-      seedEvidence(db, 20);
-      insertQuestion(db, "q-1", "master");
-
-      const first = await env.service.handle(makeRequest("private.dreamQuestions.markAsked", { userId: "master", questionId: "q-1", deliveryKey: "delivery-1" }, "idem-ask-1"), makeContext());
-      expect(first.ok).toBe(true);
-      if (first.ok) expect(first.result.status).toBe("asked");
-
-      const replay = await env.service.handle(makeRequest("private.dreamQuestions.markAsked", { userId: "master", questionId: "q-1", deliveryKey: "delivery-1" }, "idem-ask-1"), makeContext());
-      expect(replay.ok).toBe(true);
-      if (replay.ok) expect(replay.result.status).toBe("asked");
-
-      const conflict = await env.service.handle(makeRequest("private.dreamQuestions.markAsked", { userId: "master", questionId: "q-1", deliveryKey: "delivery-2" }, "idem-ask-2"), makeContext());
-      expect(conflict.ok).toBe(true);
-      if (conflict.ok) expect(conflict.result.status).toBe("conflict");
-
-      const row = db.prepare("SELECT status, delivery_key FROM dream_questions WHERE id = 'q-1'").get() as { status: string; delivery_key: string };
-      expect(row.status).toBe("asked");
-      expect(row.delivery_key).toBe("delivery-1");
-    } finally { env.cleanup(); }
-  });
-
   it("mutating methods require an idempotency key", async () => {
     const env = await setupApiEnv();
     try {
@@ -224,7 +191,7 @@ describe("dreamQuestions protocol methods", () => {
       seedEvidence(db, 10);
       seedEvidence(db, 20);
       insertQuestion(db, "q-1", "master");
-      const noKey = await env.service.handle(makeRequest("private.dreamQuestions.markAsked", { userId: "master", questionId: "q-1", deliveryKey: "k" }), makeContext());
+      const noKey = await env.service.handle(makeRequest("private.dreamQuestions.dismiss", { userId: "master", questionId: "q-1" }), makeContext());
       expect(noKey.ok).toBe(false);
       if (!noKey.ok) expect(noKey.error.code).toBe("validation_error");
     } finally { env.cleanup(); }
@@ -246,28 +213,6 @@ describe("dreamQuestions protocol methods", () => {
       const row = db.prepare("SELECT status, dismissed_at FROM dream_questions WHERE id = 'q-1'").get() as { status: string; dismissed_at: number };
       expect(row.status).toBe("dismissed");
       expect(row.dismissed_at).toBeGreaterThan(0);
-    } finally { env.cleanup(); }
-  });
-
-  it("nextPending returns the oldest pending row after reconciliation", async () => {
-    const env = await setupApiEnv();
-    try {
-      const db = getMemoryDb(env.manager)!;
-      seedEvidence(db, 10);
-      seedEvidence(db, 20);
-      seedEvidence(db, 30);
-      seedEvidence(db, 40);
-      insertQuestion(db, "q-old", "master", { createdAt: Date.now() - 5000 });
-      insertQuestion(db, "q-new", "master", { createdAt: Date.now() - 1000, memoryA: 30, memoryB: 40 });
-      const res = await env.service.handle(makeRequest("private.dreamQuestions.nextPending", { userId: "master" }), makeContext());
-      expect(res.ok).toBe(true);
-      if (res.ok) {
-        expect(res.result?.id).toBe("q-old");
-        expect(res.result?.memoryAId).toBe(10);
-        expect(res.result?.memoryBId).toBe(20);
-        expect(res.result).not.toHaveProperty("userId");
-        expect(res.result).not.toHaveProperty("memoryARevision");
-      }
     } finally { env.cleanup(); }
   });
 });
@@ -296,18 +241,11 @@ describe("dreamQuestions client round-trip", () => {
       const db = getMemoryDb(embedded.host.manager!)!;
       seedEvidence(db, 10, "app");
       seedEvidence(db, 20, "app");
-      insertQuestion(db, "q-1", "app");
-
-      const pending = await embedded.client.privateMemory.dreamQuestions.nextPending("app");
-      expect(pending?.id).toBe("q-1");
+      insertQuestion(db, "q-1", "app", { status: "asked", askedAt: Date.now() });
 
       const list = await embedded.client.privateMemory.dreamQuestions.list("app");
       expect(list.questions).toHaveLength(1);
-
-      const asked = await embedded.client.privateMemory.dreamQuestions.markAsked({ userId: "app", questionId: "q-1", deliveryKey: "client-delivery" }, "client-idem-1");
-      expect(asked.status).toBe("asked");
-      const replay = await embedded.client.privateMemory.dreamQuestions.markAsked({ userId: "app", questionId: "q-1", deliveryKey: "client-delivery" }, "client-idem-1");
-      expect(replay.status).toBe("asked");
+      expect(list.questions[0]!.id).toBe("q-1");
 
       const dismissed = await embedded.client.privateMemory.dreamQuestions.dismiss({ userId: "app", questionId: "q-1" }, "client-idem-2");
       expect(dismissed.status).toBe("dismissed");

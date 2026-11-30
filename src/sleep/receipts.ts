@@ -43,6 +43,8 @@ export interface WriteReceipt {
   /** Source message this candidate settles, if any (extraction). */
   source?: number;
   memoryId?: number;
+  /** #1925: open-loop action targeted by this transition receipt. */
+  actionId?: string;
   knowledgeFile?: string;
   /** Resulting knowledge-file content hash (short) for reconcile. */
   knowledgeVersion?: string;
@@ -93,6 +95,7 @@ export function writeReceipts(memoryDir: string, receipts: readonly WriteReceipt
     ...(boundText(r.evidence, MAX_RECEIPT_EVIDENCE_CHARS) !== undefined ? { evidence: boundText(r.evidence, MAX_RECEIPT_EVIDENCE_CHARS) } : {}),
     ...(typeof r.source === "number" && Number.isSafeInteger(r.source) ? { source: r.source } : {}),
     ...(typeof r.memoryId === "number" && Number.isSafeInteger(r.memoryId) ? { memoryId: r.memoryId } : {}),
+    ...(typeof r.actionId === "string" ? { actionId: r.actionId.slice(0, 128) } : {}),
     ...(typeof r.knowledgeFile === "string" ? { knowledgeFile: r.knowledgeFile.slice(0, 64) } : {}),
     ...(typeof r.knowledgeVersion === "string" ? { knowledgeVersion: r.knowledgeVersion.slice(0, 32) } : {}),
     at: r.at,
@@ -126,6 +129,7 @@ function parseReceiptLine(line: string): WriteReceipt | null {
     ...(typeof r["evidence"] === "string" ? { evidence: r["evidence"] } : {}),
     ...(typeof r["source"] === "number" ? { source: r["source"] } : {}),
     ...(typeof r["memoryId"] === "number" ? { memoryId: r["memoryId"] } : {}),
+    ...(typeof r["actionId"] === "string" ? { actionId: r["actionId"] } : {}),
     ...(typeof r["knowledgeFile"] === "string" ? { knowledgeFile: r["knowledgeFile"] } : {}),
     ...(typeof r["knowledgeVersion"] === "string" ? { knowledgeVersion: r["knowledgeVersion"] } : {}),
     at: r["at"],

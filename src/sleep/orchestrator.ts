@@ -268,9 +268,7 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
       const msgs = sleepData.getMessagesAfter(lastSleepTs, sleepData.getPrimaryUserId());
       const lines = msgs
         .filter(m => !garbageIds.has(m.id) && !m.content.startsWith("[SYSTEM"))
-        // #1515: strip the storage-only wake-up marker while retaining the
-        // assistant question in chronological context beside the user's reply.
-        .map(m => `[${m.role}]${m.emotion_score ? ` (emotion:${m.emotion_score})` : ""} ${m.content.replace(/^\[WAKE-UP QUESTION id=[^\]]+\]\s*/, "").slice(0, 500)}`);
+        .map(m => `[${m.role}]${m.emotion_score ? ` (emotion:${m.emotion_score})` : ""} ${m.content.slice(0, 500)}`);
 
       vars.CLEAN_MESSAGES = lines.length > 0
         ? `${lines.length} messages since last sleep:\n\n${lines.join("\n")}`
@@ -789,6 +787,7 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
       terminalModelFailure,
       newEvidenceRevisions: scratch.newEvidenceRevisions,
       existingEvidenceRevisions: scratch.existingEvidenceRevisions,
+      loopSnapshot: scratch.proposalByStep.get("open-loops")?.loops ?? null,
       currentRunNewIds: scratch.currentRunNewIds,
       acceptedOutputChars: scratch.acceptedOutputChars,
       stepOrder: steps.map(s => s.name),

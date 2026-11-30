@@ -56,6 +56,10 @@ describe("abmind-protocol", () => {
     expect(methods).toContain("private.lifecycleCheckpoint");
     expect(methods).toContain("private.lifecycleObserve");
     expect(methods).toContain("private.modelContext");
+    expect(methods).toContain("private.dreamQuestions.list");
+    expect(methods).toContain("private.dreamQuestions.dismiss");
+    expect(methods).toContain("private.actions.list");
+    expect(methods).toContain("private.actions.dismiss");
     expect(methods.length).toBe(51);
   });
 

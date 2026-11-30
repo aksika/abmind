@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { isSuppressedByForget } from "./personal-forget.js";
+import { localDate } from "./local-time.js";
+import { metaGetInt, metaSet } from "./meta-store.js";
 
 /**
- * dream-question-store.ts — #1515 durable Dreamy clarification questions.
+ * dream-question-store.ts — #1515/#1965 durable Dreamy questions.
  *
  * Owns the `dream_questions` SQLite table lifecycle: owner-scoped inserts,
- * bounded reads, single-row CAS mutations, reconciliation (evidence
- * disappearance/invalidation/revision change -> resolved; seven-day expiry),
- * and 30-day terminal retention. No memory content is ever stored; the table
- * holds only question text plus canonical evidence IDs and captured revisions.
+ * one-per-cycle offer into an automatic recall packet, asked-row reads for
+ * answer resolution, single-row CAS mutations, reconciliation (evidence
+ * disappearance/invalidation/revision change -> resolved; seven-day expiry,
+ * extended to at least two sleeps when offered), and 30-day terminal
+ * retention. No memory content is ever stored; the table holds only question
+ * text plus canonical evidence IDs and captured revisions.
  *
  * Every read and mutation predicates on `user_id`; possession of a question
  * ID is not authority. Owner mismatch is indistinguishable from not found.
@@ -55,12 +59,40 @@ export interface DreamQuestionWireProjection {
   askedAt?: number;
 }
 
-export type NextPendingResult = DreamQuestionWireProjection | null;
 export type ListResult = { questions: DreamQuestionWireProjection[] };
-export type MarkAskedResult = { status: "asked" | "not_found" | "conflict" };
 export type DismissResult = {
   status: "dismissed" | "not_found" | "already_terminal";
 };
+
+/** #1965: question offered in an owner recall_fast packet. */
+export interface OfferedDreamQuestion {
+  id: string;
+  question: string;
+}
+
+/** #1965: asked question with the pair and revisions step 05 may resolve. */
+export interface AskedDreamQuestion {
+  id: string;
+  question: string;
+  memoryAId: number;
+  memoryBId: number;
+  memoryARevision: number;
+  memoryBRevision: number;
+  askedAt: number;
+}
+
+export type CloseAnsweredResult = { status: "resolved" | "not_found" | "not_asked" };
+
+/** Shared maintenance boundary written at every non-cancelled sleep
+ *  settlement. Dreamy questions and open-loop offers both compare against this
+ *  instant so one cycle carries at most one maintenance item. */
+export const DREAM_QUESTION_CYCLE_META_KEY = "dream_questions_cycle_ts";
+
+/** Offering a question extends its expiry to at least two sleeps (3 days). */
+export const OFFER_EXPIRY_EXTENSION_MS = 3 * 24 * 3600_000;
+
+/** Step 05 resolves at most five asked questions per run, oldest first. */
+export const RESOLUTION_QUESTION_LIMIT = 5;
 
 export interface InsertCandidateInput {
   userId: string;
@@ -173,22 +205,110 @@ export class DreamQuestionStore {
   }
 
   /**
-   * Oldest eligible pending question (then lowest id) for the owner, after
-   * reconciliation. Null when none exist.
+   * Offer the oldest pending question to the owner in one recall_fast packet.
+   * In one IMMEDIATE transaction: reconcile, enforce one question per sleep
+   * cycle, move `pending -> asked`, bind the packet delivery key, and extend
+   * expiry so the answer gets at least two sleeps. Null when the owner
+   * already has an asked question at or after the cycle boundary, or when no
+   * eligible pending question exists.
    */
-  nextPending(userId: string): NextPendingResult {
+  offer(userId: string, packetId: string, now = this.now()): OfferedDreamQuestion | null {
+    const offer = this.db.transaction((): OfferedDreamQuestion | null => {
+      const boundary = metaGetInt(this.db, DREAM_QUESTION_CYCLE_META_KEY);
+      if (boundary !== null && this.hasAskedSince(userId, boundary)) return null;
+      return this.offerInTransaction(userId, packetId, now);
+    });
+    return offer.immediate();
+  }
+
+  /** Cycle-boundary predicate shared by the standalone offer and the combined
+   *  maintenance composer. */
+  hasAskedSince(userId: string, boundary: number): boolean {
+    return Boolean(this.db.prepare(
+      `SELECT 1 FROM dream_questions
+       WHERE user_id = ? AND asked_at IS NOT NULL AND asked_at >= ?
+       LIMIT 1`,
+    ).get(userId, boundary));
+  }
+
+  /**
+   * Throttle-free `pending -> asked` CAS. The caller owns the transaction; the
+   * maintenance composer runs it together with the loop offer under one
+   * boundary so a cycle can never carry both maintenance items.
+   */
+  offerInTransaction(userId: string, packetId: string, now = this.now()): OfferedDreamQuestion | null {
+    this.reconcileUser(userId, now);
+    const row = this.db.prepare(
+      `SELECT id, question, expires_at FROM dream_questions
+       WHERE user_id = ? AND status = 'pending'
+       ORDER BY created_at ASC, id ASC
+       LIMIT 1`,
+    ).get(userId) as { id: string; question: string; expires_at: number } | undefined;
+    if (!row) return null;
+
+    const expiresAt = Math.max(row.expires_at, now + OFFER_EXPIRY_EXTENSION_MS);
+    const updated = this.db.prepare(
+      `UPDATE dream_questions
+       SET status = 'asked', asked_at = ?, delivery_key = ?, expires_at = ?
+       WHERE id = ? AND user_id = ? AND status = 'pending'`,
+    ).run(now, `packet:${packetId}`, expiresAt, row.id, userId);
+    if (updated.changes !== 1) return null;
+    return { id: row.id, question: row.question };
+  }
+
+  /** Owner-scoped asked rows for step-05 resolution, oldest first. Reconciles
+   *  first so changed evidence, expiry, and forget suppression are resolved
+   *  before the prompt is built. */
+  askedForResolution(userId: string, limit = RESOLUTION_QUESTION_LIMIT): AskedDreamQuestion[] {
     const now = this.now();
-    return this.db.transaction((): NextPendingResult => {
+    return this.db.transaction((): AskedDreamQuestion[] => {
       this.reconcileUser(userId, now);
-      const row = this.db.prepare(
-        `SELECT id, memory_a_id, memory_b_id, question, status, created_at, expires_at, asked_at
+      const bounded = Math.max(1, Math.min(RESOLUTION_QUESTION_LIMIT, Math.floor(limit)));
+      const rows = this.db.prepare(
+        `SELECT id, question, memory_a_id, memory_b_id, memory_a_revision, memory_b_revision, asked_at
          FROM dream_questions
-         WHERE user_id = ? AND status = 'pending'
-         ORDER BY created_at ASC, id ASC
-         LIMIT 1`,
-      ).get(userId) as DreamQuestionDbRow | undefined;
-      return row ? this.toWire(row) : null;
+         WHERE user_id = ? AND status = 'asked' AND asked_at IS NOT NULL
+         ORDER BY asked_at ASC, id ASC
+         LIMIT ?`,
+      ).all(userId, bounded) as Array<{
+        id: string; question: string; memory_a_id: number; memory_b_id: number;
+        memory_a_revision: number; memory_b_revision: number; asked_at: number;
+      }>;
+      return rows.map((row) => ({
+        id: row.id,
+        question: row.question,
+        memoryAId: row.memory_a_id,
+        memoryBId: row.memory_b_id,
+        memoryARevision: row.memory_a_revision,
+        memoryBRevision: row.memory_b_revision,
+        askedAt: row.asked_at,
+      }));
     })();
+  }
+
+  /** Owner-scoped `asked -> resolved` CAS for an owner close decision. */
+  closeAnswered(userId: string, id: string): CloseAnsweredResult {
+    const now = this.now();
+    return this.db.transaction((): CloseAnsweredResult => {
+      this.reconcileUser(userId, now);
+      const result = this.db.prepare(
+        `UPDATE dream_questions SET status = 'resolved', resolved_at = ?
+         WHERE id = ? AND user_id = ? AND status = 'asked'`,
+      ).run(now, id, userId);
+      if (result.changes === 1) return { status: "resolved" };
+
+      const row = this.db.prepare(
+        `SELECT status FROM dream_questions WHERE id = ? AND user_id = ?`,
+      ).get(id, userId) as { status: DreamQuestionStatus } | undefined;
+      if (!row) return { status: "not_found" };
+      return { status: "not_asked" };
+    })();
+  }
+
+  /** Write the once-per-sleep-cycle question boundary. Called after reconcile
+   *  at every non-cancelled settlement. */
+  recordCycleBoundary(now = this.now()): void {
+    metaSet(this.db, DREAM_QUESTION_CYCLE_META_KEY, now);
   }
 
   /**
@@ -216,27 +336,18 @@ export class DreamQuestionStore {
     })();
   }
 
-  /**
-   * Owner-scoped `pending -> asked` CAS with a delivery key. Success only when
-   * the row transitions or is already asked with the identical delivery key.
-   * Owner mismatch is indistinguishable from not found.
-   */
-  markAsked(userId: string, id: string, deliveryKey: string): MarkAskedResult {
+  /** Owner-scoped operator list across every lifecycle status. */
+  listAll(userId: string, limit?: number): ListResult {
     const now = this.now();
-    return this.db.transaction((): MarkAskedResult => {
+    return this.db.transaction((): ListResult => {
       this.reconcileUser(userId, now);
-      const result = this.db.prepare(
-        `UPDATE dream_questions SET status = 'asked', asked_at = ?, delivery_key = ?
-         WHERE id = ? AND user_id = ? AND status = 'pending'`,
-      ).run(now, deliveryKey, id, userId);
-      if (result.changes === 1) return { status: "asked" };
-
-      const row = this.db.prepare(
-        `SELECT status, delivery_key FROM dream_questions WHERE id = ? AND user_id = ?`,
-      ).get(id, userId) as { status: DreamQuestionStatus; delivery_key: string | null } | undefined;
-      if (!row) return { status: "not_found" };
-      if (row.status === "asked" && row.delivery_key === deliveryKey) return { status: "asked" };
-      return { status: "conflict" };
+      const bounded = Math.max(1, Math.min(LIST_MAX_LIMIT, Math.floor(limit ?? LIST_DEFAULT_LIMIT)));
+      const rows = this.db.prepare(
+        `SELECT id, memory_a_id, memory_b_id, question, status, created_at, expires_at, asked_at
+         FROM dream_questions WHERE user_id = ?
+         ORDER BY created_at ASC, id ASC LIMIT ?`,
+      ).all(userId, bounded) as DreamQuestionDbRow[];
+      return { questions: rows.map(r => this.toWire(r)) };
     })();
   }
 
@@ -299,8 +410,8 @@ export class DreamQuestionStore {
       const evidence = this.durableEvidence(row.memory_a_id);
       const evidenceB = this.durableEvidence(row.memory_b_id);
 
-      const invalidA = this.evidenceInvalid(row.memory_a_id, evidence, userId, row.memory_a_revision);
-      const invalidB = this.evidenceInvalid(row.memory_b_id, evidenceB, userId, row.memory_b_revision);
+      const invalidA = this.evidenceInvalid(row.memory_a_id, evidence, userId, row.memory_a_revision, now);
+      const invalidB = this.evidenceInvalid(row.memory_b_id, evidenceB, userId, row.memory_b_revision, now);
       if (invalidA || invalidB) {
         // Resolve without re-exposing content: the stored question text may
         // quote forgotten material, so blank it on forget-driven resolution.
@@ -340,10 +451,6 @@ export class DreamQuestionStore {
       `DELETE FROM dream_questions
        WHERE user_id = ? AND status = 'dismissed' AND dismissed_at < ?`,
     ).run(userId, cutoff);
-    this.db.prepare(
-      `DELETE FROM dream_questions
-       WHERE user_id = ? AND status = 'asked' AND asked_at < ?`,
-    ).run(userId, cutoff);
   }
 
   private durableEvidence(memoryId: number): {
@@ -378,14 +485,13 @@ export class DreamQuestionStore {
     row: { user_id: string; valid_to: string | null; superseded_by_id: number | null; classification: number; encrypted: number; sealed_format_version: number; revision: number } | undefined,
     userId: string,
     capturedRevision: number,
+    now: number,
   ): boolean {
     if (!row) return true;
     if (row.user_id !== userId) return true;
     if (row.superseded_by_id !== null) return true;
     if (row.valid_to !== null) {
-      const today = new Date();
-      const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-      if (row.valid_to <= todayStr) return true;
+      if (row.valid_to <= localDate(new Date(now))) return true;
     }
     if (row.classification >= 3) return true;
     if (row.encrypted !== 0 || row.sealed_format_version !== 0) return true;

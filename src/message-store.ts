@@ -1,5 +1,4 @@
 import type Database from "better-sqlite3";
-import { stripWakeUpQuestionMarker } from "./wake-up-question.js";
 import type { MemoryConfig } from "./memory-config.js";
 import type { MessageRecord } from "./mem-types.js";
 import type { MemoryIndex } from "./memory-index.js";
@@ -151,7 +150,7 @@ export class MessageStore {
           LIMIT ?
         ) ORDER BY timestamp ASC, id ASC`,
       ).all(userId, since, limit) as Array<{ role: string; content: string; timestamp: number }>;
-      return rows.map(row => ({ ...row, content: stripWakeUpQuestionMarker(row.content) }));
+      return rows;
     } catch (err) { logWarn(TAG, `query failed: ${err instanceof Error ? err.message : String(err)}`); return []; }
   }
 

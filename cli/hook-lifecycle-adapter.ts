@@ -90,6 +90,7 @@ export function buildHookAdapterContext(memory: MemoryManager): HookAdapterConte
           memory.recall({
             contract: OWNED_RECALL_CONTRACT,
             profile: "recall_fast",
+            intent: "automatic",
             identity: {
               principal: identity.principalId,
               conversation: identity.conversationId,
@@ -128,6 +129,7 @@ export function buildHookClientContext(client: AbmindClient): HookAdapterContext
           client.privateMemory.recall({
             contract: OWNED_RECALL_CONTRACT,
             profile: "recall_fast",
+            intent: "automatic",
             identity: {
               principal: identity.principalId,
               conversation: identity.conversationId,

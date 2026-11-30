@@ -129,6 +129,9 @@ export async function runSharedExtraction(input: SharedExtractionInput): Promise
     if (offered.length === 0) return { kind: "skipped" };
     const responses: string[] = [];
     const unhandled: number[] = [];
+    // #1965: one bounded speaker identity block for every batch.
+    const { loadIdentityBlock } = await import("./identity-block.js");
+    const identityBlock = await loadIdentityBlock(userId);
     for (let b = 0; b < Math.ceil(offered.length / EXTRACTION_BATCH_MESSAGES); b++) {
       const batch: OfferedMessage[] = offered.slice(b * EXTRACTION_BATCH_MESSAGES, (b + 1) * EXTRACTION_BATCH_MESSAGES);
       const applied = await runExtractionBatch({
@@ -142,6 +145,7 @@ export async function runSharedExtraction(input: SharedExtractionInput): Promise
         dailyContent,
         batch,
         continuation: b > 0,
+        identityBlock,
         send,
       });
       responses.push(...applied.responses);

@@ -41,6 +41,7 @@ function createDb(): Database.Database {
   const db = new Database(":memory:");
   registerFunctions(db);
   db.exec(MEMORY_DB_SCHEMA_SQL);
+  db.exec("CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value)");
   return db;
 }
 

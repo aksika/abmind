@@ -4,10 +4,10 @@ import type {
   AbmindMethodMap,
   AbmindErrorBodyV1,
   ServiceCallContext,
-  DreamQuestionsNextPendingInput,
   DreamQuestionsListInput,
-  DreamQuestionsMarkAskedInput,
   DreamQuestionsDismissInput,
+  MemoryActionsListInput,
+  MemoryActionsDismissInput,
 } from "./abmind-protocol.js";
 import { errorBodyV1, METHOD_REGISTRY } from "./abmind-protocol.js";
 import type {
@@ -24,9 +24,14 @@ import type {
 } from "./sealed-secret-service.js";
 import { DreamQuestionStore } from "./dream-question-store.js";
 import type {
-  NextPendingResult, ListResult,
-  MarkAskedResult, DismissResult,
+  ListResult,
+  DismissResult,
 } from "./dream-question-store.js";
+import { MemoryActionStore } from "./memory-action-store.js";
+import type {
+  MemoryActionDismissResult,
+  MemoryActionProjection,
+} from "./memory-action-store.js";
 import type { ServiceDispatchDeps } from "./abmind-service.js";
 import { logDebug, logInfo } from "./mem-logger.js";
 import { buildSessionStartContext } from "./session-context.js";
@@ -388,13 +393,6 @@ function requireDreamStore(manager: MemoryManager): DreamQuestionStore {
  * CAS whose outcome is data (asked/conflict/not_found, dismissed/
  * already_terminal/not_found); owner mismatch never reveals row existence.
  */
-export function dispatchDreamNextPending(
-  manager: MemoryManager,
-  input: DreamQuestionsNextPendingInput,
-): NextPendingResult {
-  return requireDreamStore(manager).nextPending(input.userId);
-}
-
 export function dispatchDreamList(
   manager: MemoryManager,
   input: DreamQuestionsListInput,
@@ -402,18 +400,50 @@ export function dispatchDreamList(
   return requireDreamStore(manager).list(input.userId, input.status, input.limit);
 }
 
-export function dispatchDreamMarkAsked(
-  manager: MemoryManager,
-  input: DreamQuestionsMarkAskedInput,
-): MarkAskedResult {
-  return requireDreamStore(manager).markAsked(input.userId, input.questionId, input.deliveryKey);
-}
-
 export function dispatchDreamDismiss(
   manager: MemoryManager,
   input: DreamQuestionsDismissInput,
 ): DismissResult {
   return requireDreamStore(manager).dismiss(input.userId, input.questionId);
+}
+
+function requireActionStore(manager: MemoryManager): MemoryActionStore {
+  const db = getMemoryDb(manager);
+  if (!db) {
+    throw new PrivateMutationError(errorBodyV1("unavailable", "Memory is not initialized", "pre_dispatch"));
+  }
+  return new MemoryActionStore(db);
+}
+
+/** #1925: owner-scoped open-loop lists. Active by default; `all` includes
+ *  terminal rows. The store fences by user_id and caps the limit. */
+export function dispatchMemoryActionsList(
+  manager: MemoryManager,
+  input: MemoryActionsListInput,
+): { actions: MemoryActionProjection[] } {
+  const store = requireActionStore(manager);
+  const actions = input.all === true
+    ? store.listAll(input.userId, input.limit, input.kind)
+    : store.list(input.userId, input.status, input.limit, input.kind);
+  return { actions };
+}
+
+export function dispatchMemoryActionsDismiss(
+  manager: MemoryManager,
+  input: MemoryActionsDismissInput,
+): MemoryActionDismissResult {
+  const store = requireActionStore(manager);
+  try {
+    return store.dismiss(input.userId, input.actionId);
+  } catch (err) {
+    // The store refuses before writing (dataset not ready, owner forget
+    // pending). Report that as a typed refusal, not an unknown outcome.
+    throw new PrivateMutationError(errorBodyV1(
+      "unavailable",
+      `action dismiss refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`,
+      "pre_dispatch",
+    ));
+  }
 }
 
 // ── Typed handler table (#1885) ────────────────────────────────────────────
@@ -439,10 +469,10 @@ export type MemoryHandlerMethod =
   | "private.getRuntimeStatus"
   | "private.getCoreKnowledge"
   | "private.modelContext"
-  | "private.dreamQuestions.nextPending"
   | "private.dreamQuestions.list"
-  | "private.dreamQuestions.markAsked"
-  | "private.dreamQuestions.dismiss";
+  | "private.dreamQuestions.dismiss"
+  | "private.actions.list"
+  | "private.actions.dismiss";
 
 export const MEMORY_HANDLERS: {
   [K in MemoryHandlerMethod]: (
@@ -466,10 +496,10 @@ export const MEMORY_HANDLERS: {
   "private.getRuntimeStatus": (deps, input) => dispatchGetRuntimeStatus(deps.manager, input),
   "private.getCoreKnowledge": (deps) => dispatchGetCoreKnowledge(deps.manager),
   "private.modelContext": (deps, input) => dispatchModelContext(deps.manager, input),
-  "private.dreamQuestions.nextPending": (deps, input) => dispatchDreamNextPending(deps.manager, input),
   "private.dreamQuestions.list": (deps, input) => dispatchDreamList(deps.manager, input),
-  "private.dreamQuestions.markAsked": (deps, input) => dispatchDreamMarkAsked(deps.manager, input),
   "private.dreamQuestions.dismiss": (deps, input) => dispatchDreamDismiss(deps.manager, input),
+  "private.actions.list": (deps, input) => dispatchMemoryActionsList(deps.manager, input),
+  "private.actions.dismiss": (deps, input) => dispatchMemoryActionsDismiss(deps.manager, input),
 };
 
 // Compile-time proof that the subset lists real methods (a typo fails here,

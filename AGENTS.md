@@ -14,7 +14,9 @@ npx vitest run src/recall-engine  # run single test file
 npx vitest run --reporter=verbose  # detailed output
 ```
 
-CI order: `typecheck` → `test`. Always run typecheck first — tests won't catch type errors in non-test files.
+Check order: `typecheck` → `test`. Always run typecheck first — tests won't catch type errors in non-test files. Checks run locally; the CI workflow (`.github/workflows/ci.yml`) is passive and only runs when started manually.
+
+Requires Node 26+ (`engines` in `package.json`).
 
 ## Branch model
 
@@ -51,7 +53,7 @@ Tests live next to source as `*.test.ts` in `src/`. Integration tests use `.inte
 
 - `src/index.ts` — public API (source of truth per SUPPORTED-SURFACE.md)
 - `cli/abmind.ts` — CLI entry point
-- `src/mcp-server.ts` — MCP server (outdated; replacement tracked in backlog #1384)
+- `src/mcp-server.ts` — MCP server (thin four-tool adapter over `AbmindClient`, backlog #1384)
 - `src/sleep-pipeline.ts` — sleep orchestration
 - `src/recall-engine.ts` — 4-layer recall
 - `src/memory-manager.ts` — main facade

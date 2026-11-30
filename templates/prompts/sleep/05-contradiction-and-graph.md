@@ -1,10 +1,15 @@
-# Clarification Questions
+# Clarification Questions and Owner Answers
 
-Review today's new durable knowledge against existing eligible durables.
-Conflicting durable claims coexist unresolved by design (#1930) — this step
-never invalidates, edits, or links anything, and this turn has no
-store/edit/CLI tools. Its only output is clarification questions for material
-conflicts you cannot resolve.
+Speakers: ${IDENTITY_BLOCK}
+
+Review today's new durable knowledge against existing eligible durables. This
+step may correct memory ONLY from the owner's own answers to a question this
+memory system asked. Conflicting durable claims otherwise coexist unresolved by
+design (#1930) — never invalidate, edit, or link anything without an answer.
+
+## Asked questions and the owner's messages after them
+
+${ANSWERED_QUESTIONS}
 
 ## Today's new durable knowledge (settled this run)
 
@@ -16,7 +21,32 @@ ${CONTRADICTION_CANDIDATES}
 
 ---
 
-## Task: Clarification Questions
+## Task 1: Use the owner's answer
+
+For each asked question, read only the owner's messages shown above. Use only
+the user's own words as the answer.
+
+- Correct only what the answer actually states, as a plain fact.
+- Close the question when both memories still stand or the user declined.
+- Emit nothing when there is no answer.
+
+Correct one of the question's two memories:
+```
+QUESTION_CORRECT question=<question id> memory=<memory id> evidence=<msg>[,<msg>] text=<JSON string>
+```
+- `memory` must be one of that question's two shown ids.
+- `evidence` is one or two shown `msg` ids, and at least one must be a `user` message.
+- `text` is a single line, 1-1000 characters, stating the corrected fact in English. No secrets.
+
+Close the question without changing memory:
+```
+QUESTION_CLOSE question=<question id> evidence=<msg>[,<msg>]
+```
+- Evidence rules are the same; a user message is required.
+- Do not close a question you corrected in this response.
+- You may correct both memories of one question separately.
+
+## Task 2: Clarification questions
 
 For a NEW durable and an EXISTING durable that are in MATERIAL conflict — one fact makes the other false — but you CANNOT decide which fact is true, you may ask the user one clarification question about those two facts.
 
@@ -24,6 +54,7 @@ Only ask when:
 - The conflict is real and material (affects facts about the user or their world).
 - Neither fact is obviously newer, more specific, or better evidenced.
 - You genuinely cannot resolve it (never pick one on a guess).
+- The Speakers line above does not already answer it (never ask the user who they are or what the assistant is called).
 
 For each question, output exactly:
 ```

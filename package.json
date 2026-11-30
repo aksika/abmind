@@ -1,6 +1,6 @@
 {
   "name": "abmind",
-  "version": "0.3.2",
+  "version": "0.3.4",
   "description": "Standalone AI agent memory system — SQLite, FTS5, embeddings, 4-layer recall, sleep maintenance",
   "keywords": [
     "ai",
@@ -78,6 +78,6 @@
     "vitest": "^3.2.4"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=26.0.0"
   }
 }

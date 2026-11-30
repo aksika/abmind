@@ -19,6 +19,8 @@ import type { MemoryManager } from "../memory-manager.js";
 import type { SleepDataAccess } from "../sleep-data-access.js";
 import type { StateSnapshot } from "../sleep-state-gatherer.js";
 import { DreamQuestionStore } from "../dream-question-store.js";
+import { MemoryActionStore } from "../memory-action-store.js";
+import type { SnapshotLoop } from "./proposals.js";
 import { readDailyArtifact } from "./sleep-extract-daily.js";
 import { logInfo, logWarn } from "../mem-logger.js";
 import { parseNumberEnv } from "../mem-env.js";
@@ -41,6 +43,7 @@ import { metaSet, metaGetInt } from "../meta-store.js";
 import { toBoundedFailure } from "./failure-report.js";
 import { coverageCeilingTs, unclaimedRanges, formatRanges, CONSUMED_SESSION_SQL } from "./coverage.js";
 import { processAskCandidates } from "./ask-candidates.js";
+import type { AskCandidateSummary } from "./ask-candidates.js";
 import { evaluateSleepReview, countNonObservationExtractions } from "./review.js";
 import { projectResult } from "./result.js";
 import { readReceipts } from "./receipts.js";
@@ -75,6 +78,8 @@ export interface SettlementInput {
   terminalModelFailure: { stepId: string; reason: SleepModelFailureReason; failure: SleepFailure } | null;
   newEvidenceRevisions: ReadonlyMap<number, number>;
   existingEvidenceRevisions: ReadonlyMap<number, number>;
+  /** #1925: loops rendered into this run's open-loops step. */
+  loopSnapshot?: ReadonlyMap<string, SnapshotLoop> | null;
   currentRunNewIds: ReadonlySet<number>;
   acceptedOutputChars: ReadonlyMap<string, number>;
   stepOrder: readonly string[];
@@ -137,7 +142,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     gcCycleSelection, onEvent, snapshot, vars, primaryUserId, modelUsed, memoryDir,
     wiredResults, terminalModelFailure, newEvidenceRevisions, existingEvidenceRevisions,
     currentRunNewIds, acceptedOutputChars, stepOrder, now, signal, startedAt,
-    acceptance, manifestHasReview, steppedLevel,
+    acceptance, manifestHasReview, steppedLevel, loopSnapshot,
   } = input;
   // #1807: run-local GC diagnostic continues here — the pre-loop finding wins,
   // a flush-time incompatible artifact only reports when nothing did yet.
@@ -222,12 +227,16 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     logWarn(TAG, `[REVIEW] skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // ── #1515: persist authorized step-05 clarification candidates ─────────
+  // ── #1515/#1965: persist authorized step-05 clarification candidates ───
   // Runs AFTER the #1653 downgrades and BEFORE terminal settlement. Step 05
   // must still be `ok` with a retained response — skipped, failed,
   // downgraded, cancelled, and terminally failed runs create no rows. The
   // whole block is isolated: a candidate, evidence, or store failure never
   // rewrites step status, report, watermark, lock settlement, or flushing.
+  let askSummary: AskCandidateSummary = { accepted: 0, rejected: [] };
+  let correctedCount = 0;
+  let closedCount = 0;
+  let activeQuestionCount = 0;
   try {
     const memDb = getMemoryDb(memory);
     if (memDb) {
@@ -243,7 +252,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
       // too.  Do not persist a question from step 05 when settlement will
       // report the run as failed and resumable.
       if (!terminalModelFailure && step05Ok && typeof retained === "string" && retained.length > 0) {
-        const accepted = processAskCandidates({
+        askSummary = processAskCandidates({
           response: retained,
           questionStore,
           memDb,
@@ -252,13 +261,79 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
           newEvidenceRevisions,
           existingEvidenceRevisions,
           currentRunNewIds,
+          now,
         });
-        if (accepted > 0) logInfo(TAG, `[QUESTIONS] Accepted ${accepted} clarification question(s)`);
+        if (askSummary.accepted > 0) logInfo(TAG, `[QUESTIONS] Accepted ${askSummary.accepted} clarification question(s)`);
       }
+
+      // #1965: answer receipts for this run and the owner's still-active rows.
+      try {
+        for (const receipt of readReceipts(memoryDir, runId)) {
+          if (receipt.disposition !== "accepted") continue;
+          if (receipt.op === "question_correct") correctedCount++;
+          else if (receipt.op === "question_close") closedCount++;
+        }
+      } catch { /* receipt reporting must never fail settlement */ }
+      activeQuestionCount = questionStore.list(primaryUserId).questions.length;
+
+      // The question-cycle boundary advances at every non-cancelled
+      // settlement, after reconcile. Offers compare asked_at against it.
+      questionStore.recordCycleBoundary(now());
     }
   } catch (err) {
     logWarn(TAG, `[QUESTIONS] candidate review skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
+
+  // ── #1925: open-loop settlement ──────────────────────────────────────────
+  // Isolated like the question block: it can never change step status,
+  // watermark or lock. Reversion only runs for a retained, ok, non-terminal
+  // step; the report line is always observable.
+  let loopsOpened = 0;
+  let loopsEligible = 0;
+  let loopsResolved = 0;
+  let loopsDismissed = 0;
+  let loopsSuperseded = 0;
+  let loopsRejected = 0;
+  let activeLoopCount = 0;
+  try {
+    const memDb = getMemoryDb(memory);
+    if (memDb) {
+      const actionStore = new MemoryActionStore(memDb, { now });
+      const loopReceipts = readReceipts(memoryDir, runId).filter((receipt) => receipt.step === "open-loops");
+      const acceptedTargets = new Set<string>();
+      for (const receipt of loopReceipts) {
+        if (receipt.disposition === "rejected") {
+          if (receipt.op.startsWith("loop_")) loopsRejected++;
+          continue;
+        }
+        if (receipt.disposition !== "accepted") continue;
+        if (typeof receipt.actionId === "string") acceptedTargets.add(receipt.actionId);
+        if (receipt.op === "loop_open") loopsOpened++;
+        else if (receipt.op === "loop_eligible") loopsEligible++;
+        else if (receipt.op === "loop_resolve") loopsResolved++;
+        else if (receipt.op === "loop_dismiss") loopsDismissed++;
+        else if (receipt.op === "loop_supersede") {
+          loopsSuperseded++;
+          loopsOpened++;
+        }
+      }
+
+      const stepOk = state.steps["open-loops"]?.status === "ok";
+      const retained = vars.OPEN_LOOPS_OUTPUT;
+      if (!terminalModelFailure && stepOk && typeof retained === "string" && retained.length > 0 && loopSnapshot) {
+        for (const [id, loop] of loopSnapshot) {
+          if (loop.state !== "offered" || loop.offeredAt === null || acceptedTargets.has(id)) continue;
+          const afterOffer = sleepData.getOpenLoopWindowMessages(primaryUserId, loop.offeredAt, 60);
+          if (afterOffer.length > 0) actionStore.revertOffered(primaryUserId, id);
+        }
+        actionStore.markChecked(primaryUserId, [...loopSnapshot.keys()], now());
+      }
+      activeLoopCount = actionStore.listActive(primaryUserId).length;
+    }
+  } catch (err) {
+    logWarn(TAG, `[LOOPS] settlement skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const loopsLine = `Loops: ${loopsOpened} opened, ${loopsEligible} eligible, ${loopsResolved} resolved, ${loopsDismissed} dismissed, ${loopsSuperseded} superseded, ${loopsRejected} rejected, ${activeLoopCount} active.`;
 
   // #1603: the gate for the lock status, the watermark, and the garbage
   // flush is "no essential step failed" — a non-essential step's failure
@@ -401,6 +476,14 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     logWarn(TAG, `[SLEEP] receipt summary skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // #1965: observable question cycle — created/rejected (with reasons),
+  // corrected, closed, and still active.
+  const rejectedTotal = askSummary.rejected.reduce((sum, entry) => sum + entry.count, 0);
+  const rejectedReasons = askSummary.rejected.length > 0
+    ? ` (${askSummary.rejected.slice(0, 3).map((entry) => `${entry.reason} x${entry.count}`).join("; ").slice(0, 160)})`
+    : "";
+  const questionsLine = `Questions: ${askSummary.accepted} created, ${rejectedTotal} rejected${rejectedReasons}, ${correctedCount} corrected, ${closedCount} closed, ${activeQuestionCount} active.`;
+
   const stepEntries = Object.entries(state.steps);
   const okCount = stepEntries.filter(([, s]) => s.status === "ok").length;
   const failCount = stepEntries.filter(([, s]) => s.status === "failed" || s.status === "timeout").length;
@@ -491,7 +574,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
   // both (a downgrade rewrites the step to failed). #1912: held acceptance
   // always preserves source work for resume, even with zero failed steps.
   const resumable = failedEssentials(state).length > 0 || terminalModelFailure !== null || failCount > 0 || acceptanceHolds;
-  const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine);
+  const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine, questionsLine, loopsLine);
   emitSleepEvent(onEvent, { type: "cycle_finished", runId, result });
   return result;
 }

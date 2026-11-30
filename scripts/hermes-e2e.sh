@@ -16,6 +16,11 @@
 # Prerequisites: node/npm, a python 3.11+ with no extra packages, and a
 # hermes-agent checkout (default ~/workspace/hermes-agent, or --hermes-dir).
 # Scratch homes are removed unless --keep. Exit codes: 0 pass, 1 failure.
+#
+# Hermetic guarantee: this lane installs abmind with a temp ABMIND_HOME and
+# `--no-service`. It refuses to run while a host abmind launchd/systemd
+# service exists, and fails if an install ever registers one. E2E tests must
+# never create host daemons, login autostart, or background services.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -41,11 +46,20 @@ DAEMON_PID=""
 SHIMDIR="$TMPHOME/shim"
 SOCK="$TMPHOME/run/abmind.sock"
 
+ABMIND_PLIST="$HOME/Library/LaunchAgents/abmind.plist"
+cleanup_abmind_host_service() {
+  # Defense in depth: remove only a launch agent this run could have written.
+  if [ -f "$ABMIND_PLIST" ] && grep -q "$TMPHOME" "$ABMIND_PLIST" 2>/dev/null; then
+    launchctl bootout "gui/$(id -u)/abmind" 2>/dev/null || true
+    rm -f "$ABMIND_PLIST"
+  fi
+}
 cleanup() {
   if [ -n "$DAEMON_PID" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
     kill "$DAEMON_PID" 2>/dev/null || true
     wait "$DAEMON_PID" 2>/dev/null || true
   fi
+  cleanup_abmind_host_service
   if [ -z "$KEEP" ]; then rm -rf "$TMPHOME"; else echo "kept: $TMPHOME"; fi
 }
 trap cleanup EXIT
@@ -71,11 +85,25 @@ node dist/cli/abmind.js deps install > /dev/null 2>&1 || fail "abmind deps insta
 pass "build + native deps"
 
 echo "── Scratch install ──"
+if [ -f "$ABMIND_PLIST" ] || launchctl print "gui/$(id -u)/abmind" >/dev/null 2>&1; then
+  fail "refusing: host has an abmind launchd service; this E2E must not touch host services"
+fi
+pass "no host abmind service"
 export ABMIND_HOME="$TMPHOME"
 export ABMIND_USER_ID="e2e-user"
 export ABMIND_ENDPOINT="$SOCK"
-node dist/cli/abmind.js install --non-interactive --username e2e-user > "$TMPHOME/install.log" 2>&1 || true
+case "$ABMIND_HOME" in
+  "$TMPHOME"|"$TMPHOME"/*) ;;
+  *) fail "refusing: ABMIND_HOME is not the scratch home ($ABMIND_HOME)" ;;
+esac
+node dist/cli/abmind.js install --non-interactive --no-service --username e2e-user > "$TMPHOME/install.log" 2>&1 || true
 grep -q "abmind install complete" "$TMPHOME/install.log" || { tail -5 "$TMPHOME/install.log"; fail "abmind install"; }
+grep -q "daemon service: skipped (--no-service)" "$TMPHOME/install.log" || { tail -5 "$TMPHOME/install.log"; fail "install did not honor --no-service"; }
+if [ -f "$ABMIND_PLIST" ] || launchctl print "gui/$(id -u)/abmind" >/dev/null 2>&1; then
+  cleanup_abmind_host_service
+  fail "install registered a host daemon despite --no-service"
+fi
+pass "install stayed hermetic (no host daemon/autostart)"
 [ -f "$TMPHOME/memory/memory.db" ] || fail "memory.db missing"
 # Non-interactive installs without a passphrase skip encryption setup, so the
 # manifest lacks the primary identity the daemon requires: persist it here
@@ -104,7 +132,9 @@ chmod +x "$SHIMDIR/abmind"
 pass "PATH shim at $SHIMDIR/abmind"
 
 echo "── Stub lane (no daemon, scripted bridge) ──"
-HERMES_AGENT_DIR="$HERMES_DIR" "$PYTHON_BIN" hermes-plugin/tests/test_provider_contract.py || fail "stub lane"
+STUB_OFFER_QUESTION=1 STUB_OFFER_LOOP=1 \
+ABMIND_E2E_OFFER_QUESTION=1 ABMIND_E2E_OFFER_LOOP=1 \
+  HERMES_AGENT_DIR="$HERMES_DIR" "$PYTHON_BIN" hermes-plugin/tests/test_provider_contract.py || fail "stub lane"
 pass "stub lane green"
 
 echo "── Start foreground daemon ──"
@@ -143,9 +173,15 @@ done
 pass "serving projection active (daemon restarted)"
 
 echo "── Real lane (real bridge + daemon + SQLite) ──"
+# #1965: seed one pending owner question; the first owner recall_fast packet
+# must carry it into the prefetch context with no plugin change.
+node scripts/seed-dream-question.mjs || fail "question fixture"
+node scripts/seed-open-loop.mjs || fail "open-loop fixture"
 PATH="$SHIMDIR:$PATH" \
 HERMES_AGENT_DIR="$HERMES_DIR" \
 ABMIND_E2E_BRIDGE=real \
+ABMIND_E2E_OFFER_QUESTION=1 \
+ABMIND_E2E_OFFER_LOOP=1 \
 ABMIND_E2E_PRINCIPAL=e2e-user \
 ABMIND_SOCKET="$SOCK" \
 "$PYTHON_BIN" hermes-plugin/tests/test_provider_contract.py || {

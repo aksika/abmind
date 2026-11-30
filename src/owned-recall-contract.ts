@@ -96,6 +96,11 @@ export interface OwnedRecallRequest {
   readonly contract: typeof OWNED_RECALL_CONTRACT;
   readonly profile: OwnedRecallProfile;
   readonly identity: OwnedIdentity;
+  /**
+   * #1965: automatic per-turn packets may carry a Dreamy question. Explicit
+   * tool/operator recalls omit this (or send "explicit") and never offer.
+   */
+  readonly intent?: "automatic" | "explicit";
   /** Fast requires the verbatim current turn. */
   readonly rawTurn?: string;
   /** Normal/full anchor: verbatim explicit text and/or 1-50 keywords. */
@@ -156,6 +161,10 @@ export interface OwnedRecallPacket {
   readonly truncation?: { readonly renderedBytes: number; readonly omittedCount: number };
   readonly continuation?: string;
   readonly contextRejected?: readonly string[];
+  /** #1965: offered question id in this packet; diagnostics only. */
+  readonly dreamQuestionId?: string;
+  /** #1925: offered open-loop action id in this packet; diagnostics only. */
+  readonly actionId?: string;
 }
 
 /** Complete-ref key: loss of any identity component breaks the key. */
@@ -217,6 +226,9 @@ export function validateOwnedRecallRequest(request: unknown): string | null {
   const identity = r.identity as Record<string, unknown> | undefined;
   if (typeof identity !== "object" || identity === null) {
     return "identity must be an object";
+  }
+  if (r.intent !== undefined && r.intent !== "automatic" && r.intent !== "explicit") {
+    return "intent must be automatic or explicit";
   }
   if (!isNonBlank(identity.principal)) return "identity.principal must be a non-empty string";
   if ((identity.principal as string).length > 256) return "identity.principal exceeds 256 characters";

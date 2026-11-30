@@ -67,6 +67,21 @@ describe("#1860 advanceExtractionWatermarks is primary-only", () => {
   });
 });
 
+describe("#1925 open-loop owner window", () => {
+  it("includes Hermes-style session ids and excludes non-conversational scopes", () => {
+    const now = Date.now();
+    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
+      .run("hermes", "sess-1", "user", "let us revisit the sidecar installer", now - 3000);
+    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
+      .run("hermes", "sess-1", "assistant", "noted", now - 2000);
+    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
+      .run("hermes", "master_X_01", "user", "sub-agent prompt must not count", now - 1000);
+    const rows = sleep.getOpenLoopWindowMessages("hermes", 0, 60);
+    expect(rows.map((row) => row.role)).toEqual(["user", "assistant"]);
+    expect(rows.some((row) => row.content.includes("sub-agent"))).toBe(false);
+  });
+});
+
 describe("#1603 watermark integrity", () => {
   it("never lowers an existing watermark when a lower throughTs is passed", () => {
     const now = Date.now();

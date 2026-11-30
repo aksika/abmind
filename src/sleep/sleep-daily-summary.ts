@@ -152,7 +152,6 @@ import type { CoverageInterval, ExcludedInterval, ScopedInterval } from "./cover
 import { logInfo, logWarn, logDebug } from "../mem-logger.js";
 import { redactSecrets } from "../redact-secrets.js";
 import type Database from "better-sqlite3";
-import { stripWakeUpQuestionMarker } from "../wake-up-question.js";
 import { readGcMarks } from "./gc-codec.js";
 
 /** Load garbage-marked message IDs via the shared strict codec (#1807).
@@ -223,7 +222,7 @@ export function readCodeMessages(db: Database.Database, userId: string, watermar
 
 /** Format messages for the prompt. */
 function formatMessages(messages: Message[]): string {
-  return messages.map(m => `[${m.role}] ${sanitizeForSummary(stripWakeUpQuestionMarker(m.content))}`).join("\n").trim();
+  return messages.map(m => `[${m.role}] ${sanitizeForSummary(m.content)}`).join("\n").trim();
 }
 
 /** Chunk messages into batches by token budget. */

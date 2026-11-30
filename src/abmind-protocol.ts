@@ -7,8 +7,11 @@ import type {
 } from "./operational-memory-types.js";
 import type {
   DreamQuestionStatus, DreamQuestionWireProjection,
-  NextPendingResult, ListResult, MarkAskedResult, DismissResult,
+  ListResult, DismissResult,
 } from "./dream-question-store.js";
+import type {
+  MemoryActionDismissResult, MemoryActionProjection, MemoryActionState,
+} from "./memory-action-store.js";
 import type { InstantStoreParams, InstantStoreResult, PrivateMutationSafety, ReclassifyPrivateMemoryInputV1, MergePrivateMemoriesInputV1, EditPrivateMemoryInputV1, PrivateMutationStatusV1, CascadeDeletePrivateMessagesInputV1, CascadeDeleteResultV1 } from "./mem-types.js";
 import type { OwnedRecallRequest, OwnedRecallPacket } from "./owned-recall-contract.js";
 import type { ObservationInput, ObservationReceipt } from "./host-integration/observations.js";
@@ -43,7 +46,7 @@ export const ERROR_MESSAGE_MAX = 512;
 export const CONTEXT_SESSION_ID_MAX = 128;
 export const CONTEXT_ORIGIN_MAX = 256;
 export const QUESTION_ID_MAX = 128;
-export const DELIVERY_KEY_MAX = 128;
+export const ACTION_ID_MAX = 128;
 
 // ── Current conflict shapes (#1372) ─────────────────────────────────────────
 
@@ -249,23 +252,27 @@ export interface AbmindMethodMap {
   "private.lifecycleCompleteTurn": { input: CompleteTurnInput; output: CompleteTurnResult };
   "private.lifecycleStore": { input: ExplicitStoreInput; output: InstantStoreResult };
   "private.lifecycleCheckpoint": { input: CheckpointInput; output: CheckpointResult };
-  // #1515: durable Dreamy clarification questions. The first two are reads;
-  // the latter two are single-row state-CAS mutations (idempotency required).
-  "private.dreamQuestions.nextPending": {
-    input: { userId: string };
-    output: NextPendingResult;
-  };
+  // #1515/#1965: durable Dreamy clarification questions. `list` is a read;
+  // `dismiss` is a single-row state-CAS mutation (idempotency required).
+  // Asking is abmind-owned (offer in the owner recall packet) and resolution
+  // happens in sleep; no host ask/settlement methods exist.
   "private.dreamQuestions.list": {
     input: { userId: string; status?: DreamQuestionStatus; limit?: number };
     output: ListResult;
   };
-  "private.dreamQuestions.markAsked": {
-    input: { userId: string; questionId: string; deliveryKey: string };
-    output: MarkAskedResult;
-  };
   "private.dreamQuestions.dismiss": {
     input: { userId: string; questionId: string };
     output: DismissResult;
+  };
+  // #1925: owner-scoped open-loop actions. Loop transitions come from the
+  // gated sleep step; these surfaces only list and dismiss.
+  "private.actions.list": {
+    input: { userId: string; status?: MemoryActionState; kind?: string; limit?: number; all?: boolean };
+    output: { actions: MemoryActionProjection[] };
+  };
+  "private.actions.dismiss": {
+    input: { userId: string; actionId: string };
+    output: MemoryActionDismissResult;
   };
 
   // ── Sleep service (#1381) ──────────────────────────────────────────────────
@@ -458,10 +465,10 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   "private.lifecycleStore": { domain: "private", mutation: "mutate", safety: "append-idempotent", maxInputBytes: 65536, maxOutputBytes: 8192 },
   "private.lifecycleCheckpoint": { domain: "private", mutation: "mutate", safety: "atomic-counter", maxInputBytes: 65536, maxOutputBytes: 4096 },
   "private.lifecycleObserve": { domain: "private", mutation: "read", maxInputBytes: 32768, maxOutputBytes: 2048 },
-  "private.dreamQuestions.nextPending": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 8192 },
   "private.dreamQuestions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
-  "private.dreamQuestions.markAsked": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 4096, maxOutputBytes: 1024 },
   "private.dreamQuestions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
+  "private.actions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
+  "private.actions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
 
   // ── Sleep service (#1381, system domain with capability gates) ─────────────
   "sleep.start": { domain: "system", mutation: "mutate", capability: "sleep_start", maxInputBytes: 2048, maxOutputBytes: 2048 },
@@ -532,8 +539,8 @@ export type GetCoreKnowledgeInput = AbmindMethodMap["private.getCoreKnowledge"][
 export type GetCoreKnowledgeOutput = AbmindMethodMap["private.getCoreKnowledge"]["output"];
 export type ModelContextInput = AbmindMethodMap["private.modelContext"]["input"];
 export type ModelContextOutput = AbmindMethodMap["private.modelContext"]["output"];
-export type DreamQuestionsNextPendingInput = AbmindMethodMap["private.dreamQuestions.nextPending"]["input"];
 export type DreamQuestionsListInput = AbmindMethodMap["private.dreamQuestions.list"]["input"];
-export type DreamQuestionsMarkAskedInput = AbmindMethodMap["private.dreamQuestions.markAsked"]["input"];
 export type DreamQuestionsDismissInput = AbmindMethodMap["private.dreamQuestions.dismiss"]["input"];
+export type MemoryActionsListInput = AbmindMethodMap["private.actions.list"]["input"];
+export type MemoryActionsDismissInput = AbmindMethodMap["private.actions.dismiss"]["input"];
 

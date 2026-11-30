@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { initializeDatabase } from "../src/memory-db.js";
 import { createBackup, restoreBackup } from "../src/backup.js";
 import { OperationalMemoryStore } from "../src/operational-memory-store.js";
+import { MemoryActionStore } from "../src/memory-action-store.js";
+import { setPersonalState } from "../src/personal-schema.js";
+import { forgetPersonal } from "../src/personal-forget.js";
 import type Database from "better-sqlite3";
 
 describe("backup/restore", () => {
@@ -100,6 +103,129 @@ describe("backup/restore", () => {
     } finally {
       target.close();
     }
+  });
+
+  it("preserves memory actions and refs across replace and merge restore", () => {
+    setPersonalState(db, "ready", { reason: "backup-actions" });
+    const messageId = Number(db.prepare(
+      "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES ('user1', 's1', 'user', 'revisit the sidecar installer', 1000)",
+    ).run().lastInsertRowid);
+    const store = new MemoryActionStore(db, { now: () => 1000, idGen: () => "loop-backup" });
+    expect(store.open({
+      userId: "user1",
+      kind: "intention",
+      authority: "user_statement",
+      text: "revisit the sidecar installer after the migration",
+      condition: "the migration is complete and verified",
+      sourceRunId: "run-1",
+      sourceStep: "open-loops",
+      refs: [{ kind: "raw", id: messageId }],
+    }).status).toBe("opened");
+
+    const outPath = join(tmpDir, "actions.abm");
+    createBackup(db, memoryDir, "testpass123", outPath);
+
+    const targetDir = join(tmpDir, "actions-target");
+    mkdirSync(targetDir, { recursive: true });
+    const target = initializeDatabase(join(targetDir, "memory.db"));
+    try {
+      const replaced = restoreBackup(target, targetDir, "testpass123", outPath, "replace");
+      expect(replaced.restored).toBeGreaterThanOrEqual(2);
+      const row = target.prepare("SELECT state, text FROM memory_actions WHERE id = 'loop-backup'").get() as { state: string; text: string };
+      expect(row).toEqual({ state: "open", text: "revisit the sidecar installer after the migration" });
+      expect((target.prepare("SELECT COUNT(*) AS c FROM memory_action_refs WHERE action_id = 'loop-backup'").get() as { c: number }).c).toBe(1);
+    } finally {
+      target.close();
+    }
+
+    // Merge over the still-present live row skips it and changes nothing.
+    const merged = restoreBackup(db, memoryDir, "testpass123", outPath, "merge");
+    expect(merged.restored).toBe(0);
+    expect(store.get("user1", "loop-backup")?.state).toBe("open");
+  });
+
+  it("redacts a forgotten loop source and re-applies the marker after replace and merge restore", () => {
+    setPersonalState(db, "ready", { reason: "backup-forget-actions" });
+    const messageId = Number(db.prepare(
+      "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES ('user1', 's1', 'user', 'revisit the sidecar installer', 1000)",
+    ).run().lastInsertRowid);
+    const store = new MemoryActionStore(db, { now: () => 1000, idGen: () => "loop-forget" });
+    store.open({
+      userId: "user1",
+      kind: "intention",
+      authority: "user_statement",
+      text: "revisit the sidecar installer after the migration",
+      condition: "the migration is complete and verified",
+      sourceRunId: "run-1",
+      sourceStep: "open-loops",
+      refs: [{ kind: "raw", id: messageId }],
+    });
+    const outPath = join(tmpDir, "before-forget.abm");
+    createBackup(db, memoryDir, "testpass123", outPath);
+
+    const op = forgetPersonal(db, {
+      owner: "user1", callerOwner: "user1",
+      targets: [{ kind: "raw", messageIds: [messageId] }], memoryDir, actorId: "test",
+    });
+    expect(op.state).toBe("complete");
+    const forgotten = db.prepare("SELECT state, text, close_reason FROM memory_actions WHERE id = 'loop-forget'").get() as {
+      state: string; text: string; close_reason: string;
+    };
+    expect(forgotten).toEqual({ state: "dismissed", text: "[forgotten]", close_reason: "forgotten" });
+    expect((db.prepare("SELECT COUNT(*) AS c FROM memory_action_refs WHERE action_id = 'loop-forget'").get() as { c: number }).c).toBe(1);
+
+    // Replace restores the pre-forget row, then the live marker redacts it.
+    restoreBackup(db, memoryDir, "testpass123", outPath, "replace");
+    const afterReplace = db.prepare("SELECT state, text, close_reason FROM memory_actions WHERE id = 'loop-forget'").get() as {
+      state: string; text: string; close_reason: string;
+    };
+    expect(afterReplace).toEqual({ state: "dismissed", text: "[forgotten]", close_reason: "forgotten" });
+
+    // Merge can re-insert a missing row from the old backup; the marker still wins.
+    db.exec("DELETE FROM memory_action_refs; DELETE FROM memory_actions");
+    restoreBackup(db, memoryDir, "testpass123", outPath, "merge");
+    const afterMerge = db.prepare("SELECT state, text, close_reason FROM memory_actions WHERE id = 'loop-forget'").get() as {
+      state: string; text: string; close_reason: string;
+    };
+    expect(afterMerge).toEqual({ state: "dismissed", text: "[forgotten]", close_reason: "forgotten" });
+    expect((db.prepare("SELECT COUNT(*) AS c FROM memory_action_refs WHERE action_id = 'loop-forget'").get() as { c: number }).c).toBe(1);
+  });
+
+  it("redacts a loop whose cited durable is removed by the forget cascade", () => {
+    setPersonalState(db, "ready", { reason: "backup-forget-cascade" });
+    const insertMessage = db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES ('user1', 's1', 'user', ?, 1000)");
+    const sourceId = Number(insertMessage.run("revisit the sidecar installer after the migration").lastInsertRowid);
+    const durableSourceId = Number(insertMessage.run("the migration finished yesterday").lastInsertRowid);
+    db.prepare(
+      `INSERT INTO long_term_memories
+         (id, user_id, memory_type, content, authority, applicability_scope, provenance, evidence,
+          classification, encrypted, sealed_format_version, revision, semantic_revision, created_at, updated_at)
+       VALUES (77, 'user1', 'event', 'the migration finished', 'user_statement', '{"scope":"general"}', '{}', ?,
+          1, 0, 0, 1, 1, 1000, 1000)`,
+    ).run(JSON.stringify([{ kind: "user_message", ref: `messages:${durableSourceId}`, excerpt: "the migration finished yesterday", classification: 1 }]));
+    const store = new MemoryActionStore(db, { now: () => 1000, idGen: () => "loop-cascade" });
+    store.open({
+      userId: "user1",
+      kind: "intention",
+      authority: "user_statement",
+      text: "revisit the sidecar installer after the migration",
+      condition: "the migration is complete and verified",
+      sourceRunId: "run-1",
+      sourceStep: "open-loops",
+      refs: [{ kind: "raw", id: sourceId }],
+    });
+    store.markEligible("user1", "loop-cascade", "the migration finished", [{ kind: "durable", id: 77 }]);
+
+    // Forget only the durable's source message: the durable cascades away and
+    // the loop citing it must not keep a paraphrase of it.
+    const op = forgetPersonal(db, {
+      owner: "user1", callerOwner: "user1",
+      targets: [{ kind: "raw", messageIds: [durableSourceId] }], memoryDir, actorId: "test",
+    });
+    expect(op.state).toBe("complete");
+    expect(db.prepare("SELECT 1 FROM long_term_memories WHERE id = 77").get()).toBeUndefined();
+    const row = db.prepare("SELECT state, text, eligible_reason, close_reason FROM memory_actions WHERE id = 'loop-cascade'").get();
+    expect(row).toEqual({ state: "dismissed", text: "[forgotten]", eligible_reason: "[forgotten]", close_reason: "forgotten" });
   });
 
   it("restores a promoted operational-memory aggregate", () => {
