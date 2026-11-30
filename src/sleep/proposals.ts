@@ -35,6 +35,7 @@ import { join } from "node:path";
 import type { WriteReceipt, ReceiptDisposition } from "./receipts.js";
 import { writeReceipts, readReceipts } from "./receipts.js";
 import { AGENT_NOTES_BUDGET_BYTES } from "../core-composition.js";
+import { isDurableTypeAllowedForPurpose } from "./session-classification.js";
 
 const TAG = "sleep-proposals";
 
@@ -79,6 +80,8 @@ export interface ProposalSnapshot {
   currentRunNew: Set<number>;
   /** Offered source messages: id -> bounded excerpt. */
   sources: Map<number, string>;
+  /** #1967: offered source ids from work-purpose sessions. */
+  workSources: Set<number>;
   /** Knowledge files readable at prepare: basename -> version. */
   knowledge: Map<string, { hash: string; size: number }>;
   /** Knowledge files explicitly unavailable at prepare. */
@@ -97,7 +100,7 @@ export function emptySnapshot(runId: string, step: string, principal: string, el
   return {
     runId, step, principal,
     shown: new Map(), pairs: new Map(), currentRunNew: new Set(),
-    sources: new Map(), knowledge: new Map(), knowledgeUnavailable: new Map(),
+    sources: new Map(), workSources: new Set(), knowledge: new Map(), knowledgeUnavailable: new Map(),
     eligible: new Set(eligible), questions: new Map(),
     loops: new Map(), durableAuthorities: new Map(),
   };
@@ -774,6 +777,11 @@ async function applyParsed(
         return { disposition: "rejected", reason: "unknown memory type", ...(srcmsg !== null ? { source: srcmsg } : {}) };
       }
       const memType = (isObserve ? "observation" : type) as "fact" | "decision" | "preference" | "event" | "lesson" | "observation";
+      // #1967: a work-purpose source yields only technical decisions and
+      // lessons. Declined (not rejected) so the source still settles.
+      if (srcmsg !== null && snapshot.workSources.has(srcmsg) && !isDurableTypeAllowedForPurpose("work", memType)) {
+        return { disposition: "declined", reason: `work-purpose source admits only decision or lesson, not ${memType}`, source: srcmsg };
+      }
       const text = boundedArg(args, "text", MAX_PROPOSE_TEXT_CHARS, true);
       if (text === null || text === undefined) return { disposition: "rejected", reason: "text missing or over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
       const originalRaw = boundedArg(args, "original", MAX_PROPOSE_TEXT_CHARS, false);

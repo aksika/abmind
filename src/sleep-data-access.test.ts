@@ -68,17 +68,19 @@ describe("#1860 advanceExtractionWatermarks is primary-only", () => {
 });
 
 describe("#1925 open-loop owner window", () => {
-  it("includes Hermes-style session ids and excludes non-conversational scopes", () => {
+  it("includes real Hermes session ids and excludes work and non-conversational scopes", () => {
     const now = Date.now();
-    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
-      .run("hermes", "sess-1", "user", "let us revisit the sidecar installer", now - 3000);
-    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
-      .run("hermes", "sess-1", "assistant", "noted", now - 2000);
-    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)")
-      .run("hermes", "master_W_01", "user", "worker prompt must not count", now - 1000);
+    const insert = db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)");
+    // #1967: real Hermes session key shape (two underscores, no type marker).
+    insert.run("hermes", "20261128_093012_a1b2c3", "user", "let us revisit the sidecar installer", now - 4000);
+    insert.run("hermes", "20261128_093012_a1b2c3", "assistant", "noted", now - 3000);
+    insert.run("hermes", "work:20261128_100000_d4e5f6", "user", "work session prompt must not count", now - 2000);
+    insert.run("hermes", "master_W_01", "user", "worker prompt must not count", now - 1000);
     const rows = sleep.getOpenLoopWindowMessages("hermes", 0, 60);
-    expect(rows.map((row) => row.role)).toEqual(["user", "assistant"]);
-    expect(rows.some((row) => row.content.includes("worker prompt"))).toBe(false);
+    expect(rows.map((row) => row.content)).toEqual(["let us revisit the sidecar installer", "noted"]);
+    // Dream-question answers share the conversation-only window.
+    expect(sleep.getQuestionMessages("hermes", 0, 20).map((row) => row.content))
+      .toEqual(["let us revisit the sidecar installer", "noted"]);
   });
 });
 

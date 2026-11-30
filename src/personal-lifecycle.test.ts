@@ -722,3 +722,26 @@ describe("M6 — composed personal journey", () => {
     expect((await recallReq("recall_fast", "Munich")).items).toHaveLength(0);
   });
 });
+
+describe("#1967 work-purpose settlement", () => {
+  it("#1967 settlement learns only decisions and lessons from work-purpose support", () => {
+    const store = new PrivateMemoryMutationStore(db, OWNER);
+    const t0 = 50_000_000;
+    insertMessage(OWNER, "work:dsh-session-1", "user", "We decided to keep the queue-backed timer and I adore pistachio ice cream", t0);
+    insertMessage(OWNER, "work:dsh-session-1", "assistant", "noted the timer decision", t0 + 1000);
+    const settled = settleSleepProposals(db, store, {
+      owner: OWNER, actorId: "sleep:1967", memoryDir: tmpDir, runId: "work-purpose-1", step: "native",
+      watermarkTs: t0 - 1, coveredThroughTs: t0 + 1000,
+      proposals: [
+        { memoryType: "decision", content: "We decided to keep the queue-backed timer" },
+        { memoryType: "preference", content: "I adore pistachio ice cream" },
+      ],
+    });
+    expect(settled.promoted).toBe(1);
+    expect(settled.declined).toBe(1);
+    const declined = readReceipts(tmpDir, "work-purpose-1").filter((r) => r.op === "promote" && r.disposition === "declined");
+    expect(declined.map((r) => r.reason)).toEqual(["work-purpose source admits only decision or lesson, not preference"]);
+    const pistachio = db.prepare("SELECT COUNT(*) AS c FROM long_term_memories WHERE user_id = ? AND content LIKE '%pistachio%'").get(OWNER);
+    expect(pistachio).toEqual({ c: 0 });
+  });
+});

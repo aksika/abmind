@@ -89,7 +89,7 @@ For every offered message id [src=N], answer with at least one of:
   Entities/relations are optional: name only people/places/orgs stated in the fact, at most 8 each.
   Relation labels come from a fixed vocabulary (related, knows, works-at, lives-in, located-in, member-of, part-of, uses, likes, prefers, friend-of, family-of); unknown labels become related.
 - DECLINE srcmsg=N reason="<why this message holds no durable memory>"
-Work-purpose sources ([purpose=work]) may store only durable technical decisions and lessons; never personal facts, preferences, emotions, or dream-question material from them. DECLINE what does not qualify.
+Work-purpose sources ([purpose=work]) may only PROPOSE_STORE type=decision or type=lesson (durable technical decisions and lessons); never personal facts, preferences, emotions, or dream-question material from them. DECLINE what does not qualify.
 Do NOT store: agent output the user rejected, dismissed, or corrected; transient chatter.
 Do not invent source ids. Do not invent entities or relations not stated in the fact. Do not output any other tool call.`;
 
@@ -268,6 +268,7 @@ export async function applyExtractionBatch(opts: {
   const snapshot: ProposalSnapshot = emptySnapshot(opts.runId, opts.step, opts.principal, ["store", "decline"]);
   for (const m of opts.batch) {
     snapshot.sources.set(m.id, redactSecrets(m.content).slice(0, 200));
+    if (m.purpose === "work") snapshot.workSources.add(m.id);
   }
   const batchResult = await applyProposals(
     {

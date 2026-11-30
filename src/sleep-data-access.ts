@@ -6,7 +6,7 @@
 
 import type Database from "better-sqlite3";
 import { requirePrimaryUserId, assertPrimaryMemoryOwner, assertSnapshotOwner } from "./user-utils.js";
-import { CONSUMED_SESSION_SQL } from "./sleep/session-classification.js";
+import { CONSUMED_SESSION_SQL, CONVERSATION_SESSION_SQL } from "./sleep/session-classification.js";
 import { isPersonalReady } from "./personal-schema.js";
 import { servingGeneration } from "./recall-projection-build.js";
 import { isSuppressedByForget } from "./personal-forget.js";
@@ -298,9 +298,10 @@ export class SleepDataAccess {
     return rows.filter((r) => !suppressed(this.db, userId, r.id));
   }
 
-  /** #1965: owner messages after a question was asked, both roles, oldest
-   *  first and bounded. Uses the same consumed-session filter as extraction;
-   *  delegated/sub-agent prompts are excluded at write time, not by id shape.
+  /** #1965: owner conversation messages after a question was asked, both
+   *  roles, oldest first and bounded. Dream questions belong to conversation
+   *  purpose only (#1967): work sessions never answer them. Delegated or
+   *  sub-agent prompts are excluded at write time, not by id shape.
    *  Forget-suppressed messages are never rendered. */
   getQuestionMessages(
     userId: string,
@@ -312,7 +313,7 @@ export class SleepDataAccess {
       const rows = this.db.prepare(
         `SELECT id, role, content FROM messages
          WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
-           AND ${CONSUMED_SESSION_SQL}
+           AND ${CONVERSATION_SESSION_SQL}
          ORDER BY id ASC LIMIT ?`,
       ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
       return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));
@@ -321,9 +322,9 @@ export class SleepDataAccess {
     }
   }
 
-  /** #1925: the run's owner message window for open-loop review, both roles,
-   *  oldest first and bounded. Same consumed-session filter and forget
-   *  suppression as extraction/answer evidence. */
+  /** #1925: the run's owner conversation window for open-loop review, both
+   *  roles, oldest first and bounded. Open loops belong to conversation
+   *  purpose only (#1967); same forget suppression as answer evidence. */
   getOpenLoopWindowMessages(
     userId: string,
     afterTs: number,
@@ -334,7 +335,7 @@ export class SleepDataAccess {
       const rows = this.db.prepare(
         `SELECT id, role, content FROM messages
          WHERE user_id = ? AND timestamp > ? AND role IN ('user','assistant')
-           AND ${CONSUMED_SESSION_SQL}
+           AND ${CONVERSATION_SESSION_SQL}
          ORDER BY id ASC LIMIT ?`,
       ).all(userId, afterTs, bounded) as Array<{ id: number; role: string; content: string }>;
       return rows.filter((r) => !messageSuppressed(this.db, userId, r.id));

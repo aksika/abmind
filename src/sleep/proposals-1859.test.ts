@@ -376,14 +376,42 @@ function offered(id: number, content: string): OfferedMessage {
 }
 
 describe("#1967 per-purpose extraction input", () => {
-  it("labels work offers and keeps personal extraction out of work sessions", () => {
+  it("labels work offers in the prompt", () => {
     const prompt = renderExtractionPrompt("summary", [
       { id: 11, role: "user", content: "I prefer tea", ts: 1, purpose: "conversation" },
       { id: 12, role: "user", content: "We chose a queue-backed timer", ts: 2, purpose: "work" },
     ], false);
     expect(prompt).toContain("[src=11] [user] [purpose=conversation]");
     expect(prompt).toContain("[src=12] [user] [purpose=work]");
-    expect(prompt).toContain("Work-purpose sources ([purpose=work]) may store only durable technical decisions and lessons");
+  });
+
+  it("stores only decisions and lessons from a work source and still settles it", async () => {
+    const db = readyDbWithMessages([
+      { id: 21, content: "We chose a queue-backed timer; I love this team.", ts: 100 },
+      { id: 22, content: "I prefer tea in the mornings.", ts: 200 },
+    ]);
+    const { dir, cleanup } = makeDir();
+    try {
+      const result = await applyExtractionBatch({
+        db, sleepData: new SleepDataAccess(db, OWNER), memoryDir: dir, runId: RUN,
+        step: "extract-memories", principal: OWNER,
+        batch: [
+          { id: 21, role: "user", content: "We chose a queue-backed timer; I love this team.", ts: 100, purpose: "work" },
+          { id: 22, role: "user", content: "I prefer tea in the mornings.", ts: 200, purpose: "conversation" },
+        ],
+        response: [
+          'PROPOSE_STORE srcmsg=21 type=decision text="The scheduler uses a queue-backed timer."',
+          'PROPOSE_STORE srcmsg=21 type=preference text="The user loves their team."',
+          'PROPOSE_STORE srcmsg=22 type=preference text="The user prefers tea in the mornings."',
+        ].join("\n"),
+      });
+      expect(result.unhandled).toEqual([]);
+      const bySource = result.receipts.map((r) => [r.source, r.disposition]);
+      expect(bySource).toEqual([[21, "accepted"], [21, "declined"], [22, "accepted"]]);
+      const stored = (db.prepare("SELECT content FROM long_term_memories ORDER BY id").all() as Array<{ content: string }>)
+        .map((row) => row.content);
+      expect(stored).toEqual(["The scheduler uses a queue-backed timer.", "The user prefers tea in the mornings."]);
+    } finally { cleanup(); db.close(); }
   });
 });
 

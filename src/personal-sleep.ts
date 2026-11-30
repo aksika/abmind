@@ -21,7 +21,8 @@ import type { PrivateMemoryMutationStore } from "./private-memory-mutation-store
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
 import { classifyTurn } from "./turn-classifier.js";
 import { writeReceipts } from "./sleep/receipts.js";
-import { CONSUMED_SESSION_SQL } from "./sleep/session-classification.js";
+import { CONSUMED_SESSION_SQL, isDurableTypeAllowedForPurpose, purposeOfSession } from "./sleep/session-classification.js";
+import type { SessionPurpose } from "./sleep/session-classification.js";
 
 export type SleepExchangeDescriptor = {
   userMessageId: number;
@@ -294,19 +295,22 @@ export function settleSleepProposals(
   // Role comes from the live message when present, else the persisted excerpt
   // role; an unresolvable role is never treated as the user (no fabricated
   // user authority after pruning).
-  const quoteIndex: Array<{ episodeId: number; messageId: number; role: string; quote: string; classification: number }> = [];
+  type QuoteSource = { episodeId: number; messageId: number; role: string; purpose: SessionPurpose; quote: string; classification: number };
+  const quoteIndex: QuoteSource[] = [];
   for (const ep of episodes) {
     const row = db.prepare("SELECT evidence_excerpts FROM short_term_memories WHERE id = ? AND user_id = ?").get(ep.episodeId, opts.owner) as
       | { evidence_excerpts: string } | undefined;
     if (!row) continue;
     const entries = JSON.parse(row.evidence_excerpts) as Array<{ messageId: number; excerpt: string; classification: number; role?: string }>;
     for (const entry of entries) {
-      const source = db.prepare("SELECT role FROM messages WHERE id = ? AND user_id = ?").get(entry.messageId, opts.owner) as
-        | { role: string } | undefined;
+      const source = db.prepare("SELECT role, session_id FROM messages WHERE id = ? AND user_id = ?").get(entry.messageId, opts.owner) as
+        | { role: string; session_id: string } | undefined;
       quoteIndex.push({
         episodeId: ep.episodeId,
         messageId: entry.messageId,
         role: source?.role ?? (typeof entry.role === "string" ? entry.role : "assistant"),
+        // Episodes here were grouped from live rows in this call's range.
+        purpose: purposeOfSession(source?.session_id),
         quote: entry.excerpt,
         classification: entry.classification,
       });
@@ -320,9 +324,9 @@ export function settleSleepProposals(
   // fullQuote is true when the whole proposal is a verbatim source quote.
   const bestSupport = (
     text: string,
-  ): { episodeId: number; messageId: number; role: string; quote: string; classification: number; fullQuote: boolean } | null => {
+  ): (QuoteSource & { fullQuote: boolean }) | null => {
     const needle = norm(text);
-    let best: { episodeId: number; messageId: number; role: string; quote: string; classification: number; fullQuote: boolean } | null = null;
+    let best: (QuoteSource & { fullQuote: boolean }) | null = null;
     for (const q of quoteIndex) {
       const hay = norm(q.quote);
       if (hay.length < MIN_QUOTE) continue;
@@ -368,6 +372,17 @@ export function settleSleepProposals(
       writeReceipts(opts.memoryDir, [{
         runId: opts.runId, step: opts.step, principal: opts.owner,
         opId, op: "promote", disposition: "declined", reason: "no verbatim source quote; not learned",
+        at: Date.now(),
+      }]);
+      continue;
+    }
+    // #1967: work-purpose support yields only technical decisions/lessons.
+    if (!isDurableTypeAllowedForPurpose(support.purpose, proposal.memoryType)) {
+      declined++;
+      writeReceipts(opts.memoryDir, [{
+        runId: opts.runId, step: opts.step, principal: opts.owner,
+        opId, op: "promote", disposition: "declined",
+        reason: `work-purpose source admits only decision or lesson, not ${proposal.memoryType}`,
         at: Date.now(),
       }]);
       continue;

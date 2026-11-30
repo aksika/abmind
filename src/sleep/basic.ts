@@ -135,7 +135,7 @@ export async function runBasicCycle(opts: BasicOpts): Promise<BasicResult> {
     });
     memoriesStored = settled.promoted;
     if (settled.declined > 0) {
-      const w = `${settled.declined} proposal(s) declined without verbatim source support (see sleep receipts)`;
+      const w = `${settled.declined} proposal(s) declined (no verbatim source support or not allowed for a work-purpose source; see sleep receipts)`;
       warnings.push(w);
       logWarn(TAG, w);
     }

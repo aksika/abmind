@@ -55,6 +55,16 @@ export function scopeOfSession(sessionId: string | null | undefined): "A" | "C" 
   return purposeOfSession(sessionId) === "work" ? "C" : "A";
 }
 
+/** Durable memory types a work-purpose source may yield: technical lessons
+ *  and decisions only. Owner-side enforcement of the Dreamy work policy; the
+ *  prompt guidance alone would let a model store personal facts from work. */
+const WORK_DURABLE_TYPES: ReadonlySet<string> = new Set(["decision", "lesson"]);
+
+/** Whether a durable of `memoryType` may be learned from a `purpose` source. */
+export function isDurableTypeAllowedForPurpose(purpose: SessionPurpose, memoryType: string): boolean {
+  return purpose === "conversation" || WORK_DURABLE_TYPES.has(memoryType);
+}
+
 /** Stored session id for one lifecycle conversation purpose. */
 export function storageSessionIdFor(conversationId: string, purpose: SessionPurpose | undefined): string {
   return purpose === "work" ? `${WORK_SESSION_PREFIX}${conversationId}` : conversationId;
