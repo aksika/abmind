@@ -31,6 +31,9 @@ export {
   type OutboxEntryV2, type OutboxFile, type TerminalUnknownRecord,
 } from "./request-outbox.js";
 
+export { SignedWssTransport } from "./signed-wss-transport.js";
+export type { SignedWssTransportOptions } from "./signed-wss-transport.js";
+
 export {
   RouteController,
   ROUTE_RECONNECT_BASE_MS_DEFAULT, ROUTE_RECONNECT_MAX_MS_DEFAULT,

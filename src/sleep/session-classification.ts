@@ -17,6 +17,16 @@ export type SessionPurpose = "conversation" | "work";
 /** Owner-owned storage prefix for work-purpose conversations. */
 export const WORK_SESSION_PREFIX = "work:";
 
+/** #1968 — fixed marker at the start of a durable tool-evidence row. It
+ * deliberately does not start with `[`/`{`: the message store drops large
+ * assistant blobs with those prefixes before they reach sleep. */
+export const TOOL_EVIDENCE_MARKER = "TOOL-EVIDENCE-V1";
+
+/** Whether a stored message is a tool-evidence row written by completeTurn. */
+export function isToolEvidenceContent(content: string): boolean {
+  return content.startsWith(TOOL_EVIDENCE_MARKER);
+}
+
 /** Session-id markers written by known non-conversation producers: the
  *  `_S_breadcrumb` hook rows and abtars Browse/Task/Peer/System/Orc/Worker/
  *  Dreamy/Healer/Skill sessions. A conversation id containing one of these
@@ -95,3 +105,18 @@ export const WORK_SESSION_SQL = `(${CONSUMED_SESSION_SQL} AND ${WORK_MARKER_SQL}
 
 /** SQL fragment matching consumed conversation-purpose sessions. */
 export const CONVERSATION_SESSION_SQL = `(${CONSUMED_SESSION_SQL} AND NOT ${WORK_MARKER_SQL})`;
+
+// ── #1968 tool evidence shares the one read rule ───────────────────────────
+// The marked row lives in its conversation's session, but it is technical
+// evidence: personal extraction from conversation sessions never offers it,
+// while work summaries and technical lessons may read it. Both fragments are
+// exported so the daily summary and extraction use the same definition.
+
+/** Personal (conversation) input: conversation sessions minus tool evidence. */
+export const PERSONAL_EXTRACTION_SQL =
+  `(${CONVERSATION_SESSION_SQL} AND content NOT LIKE '${TOOL_EVIDENCE_MARKER}%')`;
+
+/** Work/technical input: work sessions plus tool-evidence rows from any
+ *  consumed session. */
+export const WORK_EXTRACTION_SQL =
+  `(${WORK_SESSION_SQL} OR (${CONSUMED_SESSION_SQL} AND content LIKE '${TOOL_EVIDENCE_MARKER}%'))`;

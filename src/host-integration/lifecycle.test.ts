@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager, getMemoryDb } from "../memory-manager.js";
 import { makeMemoryTestConfig } from "../test-helpers.js";
 import { HostMemoryLifecycle } from "./lifecycle.js";
-import type { ExecutionIdentity } from "./types.js";
+import { HostSessionStateStore } from "./session-state.js";
+import type { ExecutionIdentity, SleepMarkerRun } from "./types.js";
+import { TOOL_EVIDENCE_MARKER } from "../sleep/session-classification.js";
 import { buildRecallProjection } from "../recall-projection-build.js";
 
 async function buildFor(manager: MemoryManager, owner: string): Promise<void> {
@@ -589,6 +591,160 @@ describe("HostMemoryLifecycle", () => {
       if (result.status === "recorded") {
         expect(result.messageIds).toHaveLength(1);
       }
+    });
+  });
+
+  describe("#1968 universal host model", () => {
+    function makeCoreFiles(): void {
+      const core = join(tmpDir, "memory", "core");
+      mkdirSync(core, { recursive: true });
+      writeFileSync(join(core, "SOUL.md"), "soul text", "utf-8");
+      writeFileSync(join(core, "memory-tools.md"), "memory tools text", "utf-8");
+      writeFileSync(join(core, "user_profile.md"), "profile text", "utf-8");
+      writeFileSync(join(core, "agent_notes.md"), "notes text", "utf-8");
+      writeFileSync(join(core, "core_facts.md"), "facts text", "utf-8");
+    }
+
+    it("startSession full context composes owner blocks; non-owners get empty owner files", async () => {
+      makeCoreFiles();
+      const full = await lifecycle.startSession({
+        identity: makeIdentity(),
+        maxChars: 500,
+        reason: "compact",
+        fullContext: true,
+      });
+      expect(full.ok).toBe(true);
+      if (full.ok) {
+        expect(full.context).toContain("[Current time:");
+        expect(full.blocks).toBeDefined();
+        expect(full.blocks?.persona).toContain("soul text");
+        expect(full.blocks?.persona).toContain("memory tools text");
+        expect(full.blocks?.profile).toBe("profile text");
+        expect(full.blocks?.notes).toBe("notes text");
+        expect(full.blocks?.coreFacts).toBe("facts text");
+      }
+
+      const foreign = await lifecycle.startSession({
+        identity: makeIdentity({ principalId: principalB }),
+        maxChars: 500,
+        fullContext: true,
+      });
+      expect(foreign.ok).toBe(true);
+      if (foreign.ok) {
+        expect(foreign.blocks?.profile).toBe("");
+        expect(foreign.blocks?.notes).toBe("");
+        expect(foreign.blocks?.coreFacts).toBe("");
+      }
+    });
+
+    it("startSession without the request stays wake-up only", async () => {
+      const result = await lifecycle.startSession({ identity: makeIdentity(), maxChars: 500 });
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result).not.toHaveProperty("blocks");
+    });
+
+    it("scheduled and synthetic turns recall explicitly, user turns automatically", async () => {
+      const spy = vi.spyOn(mm, "recall");
+      await lifecycle.prepareTurn({
+        identity: makeIdentity(),
+        prompt: "scheduled prompt",
+        turn: { kind: "scheduled" },
+      });
+      await lifecycle.prepareTurn({
+        identity: makeIdentity(),
+        prompt: "synthetic prompt",
+        turn: { kind: "synthetic" },
+      });
+      await lifecycle.prepareTurn({ identity: makeIdentity(), prompt: "user prompt" });
+      const intents = spy.mock.calls.map((call) => call[0].intent);
+      expect(intents).toEqual(["explicit", "explicit", "automatic"]);
+      spy.mockRestore();
+    });
+
+    it("returns the post-sleep refresh once, never on later turns", async () => {
+      makeCoreFiles();
+      let run: SleepMarkerRun | null = { status: "completed", finishedAt: 1000 };
+      const state = new HostSessionStateStore();
+      const lifecycleWithSleep = new HostMemoryLifecycle(mm, {
+        writerId: ownerId,
+        sessionState: state,
+        lastSleepRun: () => run,
+      });
+      await lifecycleWithSleep.startSession({ identity: makeIdentity(), maxChars: 500 });
+
+      run = { status: "completed", finishedAt: 2000 };
+      const first = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "after sleep" });
+      expect(first.refresh).toEqual({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
+
+      const second = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "later" });
+      expect(second.refresh).toBeUndefined();
+    });
+
+    it("an unknown session records the marker and does not refresh; a later run does", async () => {
+      makeCoreFiles();
+      let run: SleepMarkerRun | null = { status: "completed", finishedAt: 3000 };
+      const state = new HostSessionStateStore();
+      const lifecycleWithSleep = new HostMemoryLifecycle(mm, {
+        writerId: ownerId,
+        sessionState: state,
+        lastSleepRun: () => run,
+      });
+      const first = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "first" });
+      expect(first.refresh).toBeUndefined();
+      run = { status: "completed", finishedAt: 4000 };
+      const second = await lifecycleWithSleep.prepareTurn({ identity: makeIdentity(), prompt: "second" });
+      expect(second.refresh).toEqual({ profile: "profile text", notes: "notes text", coreFacts: "facts text" });
+    });
+
+    it("observeTool summaries become one marked row after the unchanged reply", async () => {
+      const state = new HostSessionStateStore();
+      const lifecycleWithState = new HostMemoryLifecycle(mm, { writerId: ownerId, sessionState: state });
+      const identity = makeIdentity();
+      expect(lifecycleWithState.observeTool({
+        identity,
+        tool: "shell",
+        outcome: "ran tests with sk-abcdefghijklmnopqrstuvwxyz012345",
+        status: "ok",
+      })).toMatchObject({ status: "held", held: 1 });
+
+      const result = lifecycleWithState.completeTurn({
+        identity,
+        user: { content: "run the tests" },
+        assistant: { content: "all green" },
+        tools: [{ tool: "read", outcome: "read the file", status: "ok" }],
+      });
+      expect(result.status).toBe("recorded");
+
+      const db = getMemoryDb(mm)!;
+      const rows = db.prepare(
+        "SELECT role, content FROM messages WHERE user_id = ? AND session_id = ? ORDER BY timestamp ASC, id ASC",
+      ).all(principalA, convA) as Array<{ role: string; content: string }>;
+      expect(rows.map((r) => r.role)).toEqual(["user", "assistant", "assistant"]);
+      expect(rows[1]?.content).toBe("all green");
+      const toolRow = rows[2]!.content;
+      expect(toolRow.startsWith(TOOL_EVIDENCE_MARKER)).toBe(true);
+      expect(toolRow).toContain("shell");
+      expect(toolRow).toContain("read");
+      expect(toolRow).not.toContain("sk-abcdefghijklmnopqrstuvwxyz012345");
+    });
+
+    it("endSession discards summaries held for an execution that never completed", () => {
+      const state = new HostSessionStateStore();
+      const lifecycleWithState = new HostMemoryLifecycle(mm, { writerId: ownerId, sessionState: state });
+      const identity = makeIdentity();
+      lifecycleWithState.observeTool({ identity, tool: "shell", outcome: "pending", status: "ok" });
+      expect(lifecycleWithState.endSession({ identity })).toEqual({ status: "ended", discarded: 1 });
+      const result = lifecycleWithState.completeTurn({
+        identity,
+        user: { content: "hello" },
+        assistant: { content: "hi" },
+      });
+      expect(result.status).toBe("recorded");
+      const db = getMemoryDb(mm)!;
+      const toolRows = db.prepare(
+        "SELECT content FROM messages WHERE user_id = ? AND session_id = ? AND content LIKE ?",
+      ).all(principalA, convA, `${TOOL_EVIDENCE_MARKER}%`) as Array<{ content: string }>;
+      expect(toolRows).toEqual([]);
     });
   });
 });

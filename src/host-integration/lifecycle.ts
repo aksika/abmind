@@ -6,6 +6,8 @@ import type {
   HostLifecycleOptions,
   StartSessionInput,
   StartSessionResult,
+  SessionContextBlocks,
+  SessionRefresh,
   PrepareTurnInput,
   PrepareTurnResult,
   CompleteTurnInput,
@@ -15,14 +17,28 @@ import type {
   CheckpointResult,
   HostDiagnostic,
   TurnAuthor,
+  ToolSummary,
+  ToolSummaryInput,
+  ObserveToolInput,
+  ObserveToolResult,
+  EndSessionInput,
+  EndSessionResult,
+  SessionPurpose,
 } from "./types.js";
 import { NON_PRIMARY_ORIGINS } from "./types.js";
 import { OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
-import { storageSessionIdFor } from "../sleep/session-classification.js";
+import { TOOL_EVIDENCE_MARKER, storageSessionIdFor } from "../sleep/session-classification.js";
+import { composeSessionContext } from "../session-context.js";
+import { joinCoreParts } from "../core-composition.js";
+import { redactSecrets } from "../redact-secrets.js";
+import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "../user-utils.js";
 
 function makeDiagnostic(operation: string, code: string, message: string): HostDiagnostic {
   return { operation, code, message };
 }
+
+/** A completed sleep is the refresh trigger; partial runs also refreshed. */
+const REFRESHING_SLEEP_STATUSES: ReadonlySet<string> = new Set(["completed", "partial"]);
 
 export class HostMemoryLifecycle {
   private memory: MemoryManager;
@@ -33,6 +49,8 @@ export class HostMemoryLifecycle {
     this.options = {
       writerId: options.writerId,
       failOpen: options.failOpen !== false,
+      ...(options.sessionState !== undefined ? { sessionState: options.sessionState } : {}),
+      ...(options.lastSleepRun !== undefined ? { lastSleepRun: options.lastSleepRun } : {}),
     };
   }
 
@@ -104,6 +122,116 @@ export class HostMemoryLifecycle {
     return { ids, reconciled, rejected };
   }
 
+  /**
+   * #1968 — the owner check is exactly the one behind `private.modelContext`.
+   * A foreign or unconfigured principal gets empty owner files, never a
+   * failed session: wake-up and history keep their per-principal behavior.
+   */
+  private passesOwnerCheck(principalId: string): boolean {
+    try {
+      const snapshot = this.memory.getOwnerSnapshot();
+      if (snapshot) assertSnapshotOwner(principalId, snapshot);
+      else assertPrimaryMemoryOwner(principalId);
+      return true;
+    } catch (err) {
+      if (err instanceof PrimaryIdentityError) return false;
+      throw err;
+    }
+  }
+
+  /** The owner files only, suppressed under MEMORY_TEST via getSessionParts. */
+  private ownerFileBlocks(
+    principalId: string,
+    parts?: { profile: string; notes: string; coreFacts: string },
+  ): Pick<SessionRefresh, "profile" | "notes" | "coreFacts"> {
+    if (!this.passesOwnerCheck(principalId)) {
+      return { profile: "", notes: "", coreFacts: "" };
+    }
+    const source = parts ?? this.memory.getSessionParts();
+    return { profile: source.profile, notes: source.notes, coreFacts: source.coreFacts };
+  }
+
+  private currentSleepMarker(): number | null {
+    const run = this.options.lastSleepRun?.() ?? null;
+    if (!run || !REFRESHING_SLEEP_STATUSES.has(run.status)) return null;
+    return run.finishedAt ?? null;
+  }
+
+  private fullSessionBlocks(identity: ExecutionIdentity, maxChars: number, modelContextTokens?: number): SessionContextBlocks {
+    // The same composition behind assembleSessionContext; this method only
+    // projects it into the universal blocks and owner-gates the owner files.
+    const composed = composeSessionContext(this.memory, identity.principalId, {
+      ...(modelContextTokens !== undefined ? { modelContextTokens } : {}),
+      wakeUpMaxChars: maxChars,
+    });
+    const ownerFiles = this.ownerFileBlocks(identity.principalId, composed.parts);
+    return {
+      persona: joinCoreParts(composed.parts, ["soul", "memoryTools"]),
+      ...ownerFiles,
+      recall: composed.recall,
+      wakeUp: composed.wakeUp,
+    };
+  }
+
+  /** One shared marker write: a session that never saw a completed run stores
+   * null, so the next refresh compares against the real latest sleep. */
+  private recordSleepMarker(identity: ExecutionIdentity): void {
+    if (!this.options.sessionState) return;
+    this.options.sessionState.touch(identity);
+    this.options.sessionState.setMarker(identity, this.currentSleepMarker());
+  }
+
+  /** Return the refresh once when a newer completed sleep exists. */
+  private refreshFor(identity: ExecutionIdentity): SessionRefresh | undefined {
+    const state = this.options.sessionState;
+    if (!state) return undefined;
+    const marker = this.currentSleepMarker();
+    const existing = state.peek(identity);
+    if (!existing) {
+      // Unknown session (restart, or a host that never called startSession):
+      // record the marker and do not refresh.
+      state.setMarker(identity, marker);
+      return undefined;
+    }
+    if (marker === null || (existing.marker !== null && marker <= existing.marker)) return undefined;
+    state.advanceMarker(identity, marker);
+    const blocks = this.ownerFileBlocks(identity.principalId);
+    if (!blocks.profile && !blocks.notes && !blocks.coreFacts) return undefined;
+    return blocks;
+  }
+
+  private mergeToolSummaries(identity: ExecutionIdentity, executionId: string, inline: readonly ToolSummaryInput[] | undefined): ToolSummary[] {
+    const held = this.options.sessionState?.takeToolSummaries(identity, executionId) ?? [];
+    const merged: ToolSummary[] = [...held];
+    const seen = new Set(held.map((s) => `${s.tool}\n${s.status}\n${s.outcome}`));
+    for (const summary of inline ?? []) {
+      const normalized: ToolSummary = {
+        tool: typeof summary.tool === "string" ? summary.tool.trim().slice(0, 128) : "",
+        outcome: typeof summary.outcome === "string" ? redactSecrets(summary.outcome).slice(0, 1024) : "",
+        status: summary.status,
+      };
+      if (!normalized.tool || !normalized.outcome
+        || (normalized.status !== "ok" && normalized.status !== "error")) {
+        continue;
+      }
+      const key = `${normalized.tool}\n${normalized.status}\n${normalized.outcome}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(normalized);
+    }
+    return merged.slice(0, 32);
+  }
+
+  /**
+   * Tool evidence is its own marked row after the reply. Appending it to the
+   * reply would defeat exact-match reconciliation against a checkpoint copy
+   * and store an already-captured reply twice.
+   */
+  private toolEvidenceRow(summaries: readonly ToolSummary[]): string {
+    const lines = summaries.map((s) => `- ${s.tool} (${s.status}): ${s.outcome}`);
+    return `${TOOL_EVIDENCE_MARKER}\n${lines.join("\n")}`;
+  }
+
   async startSession(input: StartSessionInput): Promise<StartSessionResult> {
     try {
       const { identity, diagnostics: idDiag } = validateIdentity(input.identity);
@@ -115,7 +243,12 @@ export class HostMemoryLifecycle {
 
       const maxChars = Math.max(1, Math.floor(input.maxChars));
       const context = renderWakeUp(this.memory, maxChars, identity.principalId);
-      return { ok: true, context, diagnostics: allDiags };
+      this.recordSleepMarker(identity);
+      if (input.fullContext !== true) {
+        return { ok: true, context, diagnostics: allDiags };
+      }
+      const blocks = this.fullSessionBlocks(identity, maxChars, input.modelContextTokens);
+      return { ok: true, context, diagnostics: allDiags, blocks };
     } catch (err) {
       return this.fail<StartSessionResult>("startSession", err);
     }
@@ -149,6 +282,13 @@ export class HostMemoryLifecycle {
         };
       }
 
+      // #1968: only a genuine user turn is Dreamy-eligible. Scheduled and
+      // synthetic turns search explicitly, exactly like #1965's operator
+      // recalls; the only intent check is the owned-recall Dreamy gate.
+      const intent = input.turn?.kind === "scheduled" || input.turn?.kind === "synthetic"
+        ? "explicit"
+        : "automatic";
+
       // #1928 M4 — the common fast core owns planning, search, selection
       // and rendering. The host supplies the verbatim turn, trusted
       // context and capacity; it applies no score/age floors, reranking,
@@ -156,7 +296,7 @@ export class HostMemoryLifecycle {
       const packet = await this.memory.recall({
         contract: OWNED_RECALL_CONTRACT,
         profile: "recall_fast",
-        intent: "automatic",
+        intent,
         identity: {
           principal: identity.principalId,
           ...(identity.host ? { host: identity.host } : {}),
@@ -181,7 +321,8 @@ export class HostMemoryLifecycle {
         ...(input.capacity !== undefined ? { capacity: { ...input.capacity } } : {}),
       });
 
-      return { packet, diagnostics: allDiags };
+      const refresh = this.refreshFor(identity);
+      return { packet, diagnostics: allDiags, ...(refresh !== undefined ? { refresh } : {}) };
     } catch (err) {
       return this.fail<PrepareTurnResult>("prepareTurn", err, {
         packet: {
@@ -221,6 +362,20 @@ export class HostMemoryLifecycle {
         return { status: "skipped", reason: "not_owner" };
       }
 
+      // #1968: purpose is #1967's declaration. A top-level convenience field
+      // may mirror identity.purpose but can never disagree with it.
+      const purpose: SessionPurpose | undefined = input.purpose ?? identity.purpose;
+      if (input.purpose !== undefined && identity.purpose !== undefined && input.purpose !== identity.purpose) {
+        return {
+          status: "failed",
+          diagnostic: makeDiagnostic("completeTurn", "PURPOSE_MISMATCH", "purpose disagrees with identity.purpose"),
+        };
+      }
+      const storageIdentity: ExecutionIdentity = {
+        ...identity,
+        ...(purpose !== undefined ? { purpose } : {}),
+      };
+
       // Late arrivals keep their own execution: resolve from the call, never
       // rebind to whatever turn is latest. Author is echoed, never inferred.
       const executionId = input.executionId?.trim() || identity.executionId;
@@ -240,31 +395,89 @@ export class HostMemoryLifecycle {
       if (input.assistant?.content?.trim()) {
         messages.push({ role: "assistant", content: input.assistant.content, timestamp: input.assistant.timestamp ?? now });
       }
+      const targetSession = storageSessionIdFor(storageIdentity.conversationId, storageIdentity.purpose);
       if (messages.length === 0) {
+        // A completed turn with no text still ends the execution: held tool
+        // summaries are not a turn and must not leak into a later one.
+        this.options.sessionState?.discardExecution(identity, executionId);
         return { status: "skipped", reason: "empty" };
       }
 
       const captured = this.captureIntoSession({
         userId: identity.principalId,
-        targetSession: storageSessionIdFor(identity.conversationId, identity.purpose),
+        targetSession,
         dedupSession: this.checkpointSessionFor({ ...identity, executionId }),
         executionLabel: executionId,
         messages,
       });
 
-      if (captured.ids.length === 0) {
+      const summaries = this.mergeToolSummaries(identity, executionId, input.tools);
+      let toolRowId: number | null = null;
+      if (summaries.length > 0) {
+        // Separate marked row after the reply, deduplicated by its exact
+        // content in the target session. Never appended to reply text.
+        const toolRow = this.captureIntoSession({
+          userId: identity.principalId,
+          targetSession,
+          dedupSession: targetSession,
+          executionLabel: executionId,
+          messages: [{ role: "assistant", content: this.toolEvidenceRow(summaries), timestamp: now }],
+        });
+        toolRowId = toolRow.ids[0] ?? null;
+      }
+
+      if (captured.ids.length === 0 && toolRowId === null) {
         return { status: "skipped", reason: "rejected" };
       }
 
       return {
         status: "recorded",
-        messageIds: captured.ids,
+        messageIds: [...captured.ids, ...(toolRowId !== null ? [toolRowId] : [])],
         reconciled: captured.reconciled,
         executionId,
         ...(author !== undefined ? { author } : {}),
       };
     } catch (err) {
       return this.fail<CompleteTurnResult>("completeTurn", err);
+    }
+  }
+
+  /**
+   * #1968 — hold one bounded tool summary for the current turn. Per-process
+   * hook harnesses cannot keep state between hooks, so the daemon owns it
+   * until completeTurn merges it into the marked evidence row.
+   */
+  observeTool(input: ObserveToolInput): ObserveToolResult {
+    const executionId = input.executionId?.trim() || input.identity?.executionId?.trim() || "";
+    try {
+      const { identity, diagnostics } = validateIdentity(input.identity);
+      if (diagnostics.length > 0 || !executionId) {
+        return { status: "rejected", executionId, reason: "invalid_identity" };
+      }
+      const tool = typeof input.tool === "string" ? input.tool.trim() : "";
+      const outcome = typeof input.outcome === "string" ? input.outcome.trim() : "";
+      if (!tool || tool.length > 128 || !outcome || (input.status !== "ok" && input.status !== "error")) {
+        return { status: "rejected", executionId, reason: "invalid_summary" };
+      }
+      const state = this.options.sessionState;
+      if (!state) return { status: "rejected", executionId, reason: "invalid_summary" };
+      const held = state.holdToolSummary(identity, executionId, { tool, outcome, status: input.status });
+      if (!held.held) return { status: "rejected", executionId, reason: "limit" };
+      return { status: "held", executionId, held: held.count };
+    } catch {
+      return { status: "rejected", executionId, reason: "invalid_summary" };
+    }
+  }
+
+  /** #1968 — release the session; pending summaries are not a turn. */
+  endSession(input: EndSessionInput): EndSessionResult {
+    try {
+      const { identity, diagnostics } = validateIdentity(input.identity);
+      if (diagnostics.length > 0) return { status: "skipped", discarded: 0 };
+      const discarded = this.options.sessionState?.endSession(identity) ?? 0;
+      return { status: "ended", discarded };
+    } catch {
+      return { status: "skipped", discarded: 0 };
     }
   }
 
@@ -288,6 +501,8 @@ export class HostMemoryLifecycle {
         integrity: input.integrity,
         credibility: input.credibility,
         topic: input.topic,
+        ...(input.sealedLabel !== undefined ? { sealedLabel: input.sealedLabel } : {}),
+        ...(input.sealedKeyword !== undefined ? { sealedKeyword: input.sealedKeyword } : {}),
         createdBy: buildProvenance(identity, this.options.writerId, "store"),
       });
     } catch (err) {

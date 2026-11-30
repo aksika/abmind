@@ -149,7 +149,7 @@ import { join, dirname, relative, resolve } from "node:path";
 import { sanitizeForSummary } from "../media-sanitizer.js";
 import { mergeExcluded } from "./coverage.js";
 import type { CoverageInterval, ExcludedInterval, ScopedInterval } from "./coverage.js";
-import { CONVERSATION_SESSION_SQL, WORK_SESSION_SQL, purposeOfSession, scopeOfSession } from "./session-classification.js";
+import { PERSONAL_EXTRACTION_SQL, WORK_EXTRACTION_SQL, isToolEvidenceContent, purposeOfSession, scopeOfSession } from "./session-classification.js";
 import { logInfo, logWarn, logDebug } from "../mem-logger.js";
 import { redactSecrets } from "../redact-secrets.js";
 import type Database from "better-sqlite3";
@@ -206,14 +206,14 @@ export class LLMUnavailableError extends Error {
 /** Read conversation-purpose messages since watermark. */
 export function readConversationMessages(db: Database.Database, userId: string, watermarkTs: number): Message[] {
   return db.prepare(
-    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? AND ${CONVERSATION_SESSION_SQL} ORDER BY timestamp ASC`,
+    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? AND ${PERSONAL_EXTRACTION_SQL} ORDER BY timestamp ASC`,
   ).all(userId, watermarkTs) as Message[];
 }
 
 /** Read work-purpose messages since watermark. */
 export function readWorkMessages(db: Database.Database, userId: string, watermarkTs: number): Message[] {
   return db.prepare(
-    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? AND ${WORK_SESSION_SQL} ORDER BY timestamp ASC`,
+    `SELECT id, role, content, timestamp, session_id FROM messages WHERE user_id = ? AND timestamp > ? AND ${WORK_EXTRACTION_SQL} ORDER BY timestamp ASC`,
   ).all(userId, watermarkTs) as Message[];
 }
 
@@ -221,7 +221,7 @@ export function readWorkMessages(db: Database.Database, userId: string, watermar
  *  section headings do not. */
 function formatMessages(messages: Message[]): string {
   return messages
-    .map(m => `[${purposeOfSession(m.session_id)}] [${m.role}] ${sanitizeForSummary(m.content)}`)
+    .map(m => `[${isToolEvidenceContent(m.content) ? "work" : purposeOfSession(m.session_id)}] [${m.role}] ${sanitizeForSummary(m.content)}`)
     .join("\n")
     .trim();
 }

@@ -27,19 +27,74 @@ export const NON_PRIMARY_ORIGINS: ReadonlySet<string> = new Set([
   "maintenance",
 ]);
 
+/** The sleep fact session refresh compares against. */
+export interface SleepMarkerRun {
+  readonly status: string;
+  readonly finishedAt?: number;
+}
+
 export interface HostLifecycleOptions {
   readonly writerId: string;
   readonly failOpen?: boolean;
+  /** Daemon-shared volatile session state. Absent keeps lifecycle calls
+   * stateless (unit callers and older embeddings). */
+  readonly sessionState?: import("./session-state.js").HostSessionStateStore;
+  /** Latest coordinator run, or null. Absent disables post-sleep refresh. */
+  readonly lastSleepRun?: () => SleepMarkerRun | null;
 }
 
 export interface StartSessionInput {
   identity: ExecutionIdentity;
   maxChars: number;
+  /** Why the session started (`startup`, `resume`, `fork`, `compact`, ...).
+   * Content is identical for every reason; the field is informational. */
+  reason?: string;
+  /** Ask for the full session blocks. Absent keeps today's wake-up-only
+   * response exactly. */
+  fullContext?: boolean;
+  /** Optional model context size for the session-start history budget. */
+  modelContextTokens?: number;
+}
+
+/** Plain-text blocks for a host to place (system prompt or message). abmind
+ * never varies them by harness. */
+export interface SessionContextBlocks {
+  /** Soul plus memory tools. */
+  persona: string;
+  /** Owner file; empty unless the principal passes the owner check. */
+  profile: string;
+  /** Owner file; empty unless the principal passes the owner check. */
+  notes: string;
+  /** Owner file; empty unless the principal passes the owner check. */
+  coreFacts: string;
+  /** Session-start history for this principal. */
+  recall: string;
+  wakeUp: string;
 }
 
 export type StartSessionResult =
-  | { ok: true; context: string; diagnostics: readonly HostDiagnostic[] }
+  | {
+      ok: true;
+      context: string;
+      diagnostics: readonly HostDiagnostic[];
+      /** Present only when the caller requested the full context. */
+      blocks?: SessionContextBlocks;
+    }
   | { ok: false; context: ""; diagnostics: readonly HostDiagnostic[] };
+
+/** Turn facts decide recall intent. Absent means a genuine user turn. */
+export type TurnKind = "user" | "scheduled" | "synthetic";
+
+export interface TurnFacts {
+  kind: TurnKind;
+}
+
+/** The owner files a long-running session refreshes after a completed sleep. */
+export interface SessionRefresh {
+  profile: string;
+  notes: string;
+  coreFacts: string;
+}
 
 export interface PrepareTurnInput {
   identity: ExecutionIdentity;
@@ -56,6 +111,8 @@ export interface PrepareTurnInput {
     maxOutputBytes?: number;
     deadlineMs?: number;
   };
+  /** Genuine user turn unless the host declares scheduled or synthetic. */
+  turn?: TurnFacts;
 }
 
 export interface PrepareTurnResult {
@@ -64,6 +121,9 @@ export interface PrepareTurnResult {
    * deliver `packet.text` and must not re-render, clip, or reselect. */
   packet: import("../owned-recall-contract.js").OwnedRecallPacket;
   diagnostics: readonly HostDiagnostic[];
+  /** Present once after a newer completed/partial sleep, never repeatedly
+   * for the same run. */
+  refresh?: SessionRefresh;
 }
 
 export interface TurnAuthor {
@@ -97,15 +157,31 @@ export interface AmbientContextOption {
   readonly recencyRank: number;
 }
 
+export type ToolSummaryStatus = "ok" | "error";
+
+export interface ToolSummary {
+  readonly tool: string;
+  readonly outcome: string;
+  readonly status: ToolSummaryStatus;
+}
+
+export interface ToolSummaryInput extends ToolSummary {}
+
 export interface CompleteTurnInput {
   identity: ExecutionIdentity;
   /** Execution this turn belongs to; defaults to identity.executionId.
    * Late arrivals keep their own execution — never rebound to the latest. */
   executionId?: string;
+  /** Convenience mirror of `identity.purpose`; when both are present they
+   * must agree. The storage rule itself is #1967's contract. */
+  purpose?: SessionPurpose;
   /** Who wrote the user side; echoed back, never inferred. */
   author?: TurnAuthor;
   user?: { content: string; timestamp?: number };
   assistant?: { content: string; timestamp?: number };
+  /** In-process harnesses may batch summaries here instead of calling
+   * observeTool. Held and inline summaries for the same execution merge. */
+  tools?: readonly ToolSummaryInput[];
 }
 
 export type CompleteTurnResult =
@@ -136,6 +212,9 @@ export type ExplicitStoreInput = {
   integrity?: number;
   credibility?: number;
   topic?: string;
+  /** #1968: class-3 stores carry a descriptive label, never the value. */
+  sealedLabel?: string;
+  sealedKeyword?: string;
 };
 
 export interface HostDiagnostic {
@@ -163,3 +242,29 @@ export type CheckpointResult =
   | { status: "checkpointed"; messageIds: readonly number[]; rejected: number; executionId: string }
   | { status: "skipped"; reason: "not_owner" | "empty" | "all_rejected" | "already_captured" }
   | { status: "failed"; diagnostic: HostDiagnostic };
+
+/** #1968 — a host reports one finished tool call. The daemon holds the
+ * bounded summary until the turn completes. */
+export interface ObserveToolInput {
+  identity: ExecutionIdentity;
+  /** Execution the tool call belongs to; defaults to identity.executionId. */
+  executionId?: string;
+  tool: string;
+  outcome: string;
+  status: ToolSummaryStatus;
+}
+
+export type ObserveToolResult =
+  | { status: "held"; executionId: string; held: number }
+  | { status: "rejected"; executionId: string; reason: "invalid_identity" | "invalid_summary" | "limit" };
+
+/** #1968 — release a session's volatile lifecycle state. Summaries held for
+ * an execution that never completed are discarded: they are not a turn. */
+export interface EndSessionInput {
+  identity: ExecutionIdentity;
+}
+
+export interface EndSessionResult {
+  status: "ended" | "skipped";
+  discarded: number;
+}

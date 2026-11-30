@@ -38,6 +38,16 @@ export interface SleepStatus {
   last?: LastRun;
 }
 
+/** Owner-side scheduled cadence: a scheduled run is due after this gap from
+ * the previous finished run. */
+export const SLEEP_SCHEDULE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+export interface SleepCoordinatorOptions {
+  /** Injectable clock for the due, catch-up and resume rules. */
+  readonly now?: () => number;
+  readonly scheduleIntervalMs?: number;
+}
+
 const MAX_REPORT_LENGTH = 4000;
 const LAST_RUN_STATUSES: ReadonlySet<string> = new Set([
   "completed", "no_work", "partial", "failed", "cancelled", "already_running", "interrupted",
@@ -64,10 +74,105 @@ export class SleepCoordinator {
   private services_: { startSleep: (mode: string, level?: string, fresh?: boolean, runId?: string) => Promise<SleepServiceResult> } | null = null;
   private pendingCancel_ = false;
   private validateResumeCheckpoint_?: (runId?: string) => { valid: boolean; reason?: string };
+  private readonly now_: () => number;
+  private readonly scheduleIntervalMs_: number;
+  private dueTimer_: ReturnType<typeof setTimeout> | null = null;
+  /** A run came due while no standing harness was connected (catch-up). */
+  private due_ = false;
+  /** Volatile loop guard: the last run was started by automatic resume. */
+  private lastRunWasAutoResume_ = false;
 
-  constructor(persistPath?: string) {
+  constructor(persistPath?: string, options: SleepCoordinatorOptions = {}) {
     this.persistPath_ = persistPath ?? null;
+    this.now_ = options.now ?? Date.now;
+    this.scheduleIntervalMs_ = options.scheduleIntervalMs ?? SLEEP_SCHEDULE_INTERVAL_MS;
     if (this.persistPath_) this.loadPersisted_();
+    // Boot recomputes the due state from the sidecar; a run that came due
+    // while the daemon was down is catch-up work, not a lost run.
+    this.armScheduleTimer_();
+  }
+
+  /** Latest run, for host-lifecycle refresh markers. */
+  get lastFinishedRun(): LastRun | null {
+    return this.lastRun;
+  }
+
+  /** Owner-side due rule: no run active and no previous run, or the interval
+   * has elapsed since the previous finished run. Any terminal status counts. */
+  isDue(): boolean {
+    if (this.activeRun) return false;
+    if (!this.lastRun) return true;
+    const finishedAt = this.lastRun.finishedAt ?? this.lastRun.attemptedAt;
+    return this.now_() - finishedAt >= this.scheduleIntervalMs_;
+  }
+
+  /**
+   * #1968: open a runtime lease through the coordinator so a standing lease
+   * can catch up a due run or resume an interrupted one. Per-run leases never
+   * trigger scheduling.
+   */
+  openRuntimeLease(
+    providerInstanceId: string,
+    capabilities?: { proposalOnly?: boolean },
+    standing = false,
+  ): { status: "ok" | "already_open" | "unavailable"; leaseId?: string; expiresAt?: number } {
+    const opened = this.broker_.open(providerInstanceId, capabilities, standing);
+    if (opened.status === "ok" && standing) this.onStandingLeaseOpened_();
+    return opened;
+  }
+
+  private onStandingLeaseOpened_(): void {
+    if (this.activeRun || !this.broker_.hasStandingLease) return;
+    // A disconnect mid-run leaves the run resumable; the next standing lease
+    // holder resumes it at once, without waiting for the 24 h window.
+    if (this.canAutoResume_()) {
+      this.beginRun("resume", undefined, false, undefined, true);
+      return;
+    }
+    if (this.due_ || this.isDue()) this.startOwnerScheduled_();
+  }
+
+  /** A due start resumes a resumable, non-cancelled last run instead of
+   * starting fresh; the loop guard still applies. */
+  private startOwnerScheduled_(): void {
+    if (this.activeRun) return;
+    if (this.canAutoResume_()) {
+      this.beginRun("resume", undefined, false, undefined, true);
+      return;
+    }
+    this.beginRun("scheduled", undefined, false, undefined, false);
+  }
+
+  private canAutoResume_(): boolean {
+    const last = this.lastRun;
+    if (!last || !last.resumable) return false;
+    if (last.status === "cancelled") return false;
+    if (last.status === "completed" || last.status === "no_work") return false;
+    // At most one automatic resume in a row: a run that keeps failing must
+    // not block fresh scheduled work forever.
+    if (this.lastRunWasAutoResume_) return false;
+    return true;
+  }
+
+  private armScheduleTimer_(): void {
+    if (this.dueTimer_) {
+      clearTimeout(this.dueTimer_);
+      this.dueTimer_ = null;
+    }
+    if (!this.lastRun) return;
+    const finishedAt = this.lastRun.finishedAt ?? this.lastRun.attemptedAt;
+    const delayMs = Math.max(0, finishedAt + this.scheduleIntervalMs_ - this.now_());
+    this.dueTimer_ = setTimeout(() => {
+      this.dueTimer_ = null;
+      if (this.activeRun) return;
+      if (this.broker_.hasStandingLease) {
+        if (this.isDue()) this.startOwnerScheduled_();
+        else this.armScheduleTimer_();
+      } else {
+        this.due_ = true;
+      }
+    }, delayMs);
+    this.dueTimer_.unref?.();
   }
 
   registerServices(services: { startSleep: (mode: string, level?: string, fresh?: boolean, runId?: string) => Promise<SleepServiceResult> }): void {
@@ -85,6 +190,18 @@ export class SleepCoordinator {
   get eventRing(): SleepEventRing { return this.eventRing_; }
 
   start(mode: string, level?: string, fresh?: boolean): { status: "accepted" | "already_running" | "unavailable"; runId?: string; reason?: string } {
+    // Host-issued starts are never refused by the 24 h rule; only abmind's
+    // own timer and catch-up apply it.
+    return this.beginRun(mode, level, fresh, undefined, false);
+  }
+
+  private beginRun(
+    mode: string,
+    level: string | undefined,
+    fresh: boolean | undefined,
+    runIdOverride: string | undefined,
+    automaticResume: boolean,
+  ): { status: "accepted" | "already_running" | "unavailable"; runId?: string; reason?: string } {
     if (this.activeRun) {
       return { status: "already_running", runId: this.activeRun.runId };
     }
@@ -92,10 +209,12 @@ export class SleepCoordinator {
       return { status: "unavailable", reason: "Sleep service not registered" };
     }
 
-    const runId = randomUUID().slice(0, 12);
+    const runId = runIdOverride ?? randomUUID().slice(0, 12);
     this.abortController = new AbortController();
     this.pendingCancel_ = false;
-    this.activeRun = { runId, mode, startedAt: Date.now(), percent: 0 };
+    this.due_ = false;
+    this.lastRunWasAutoResume_ = automaticResume;
+    this.activeRun = { runId, mode, startedAt: this.now_(), percent: 0 };
     this.eventRing_ = new SleepEventRing();
     this.eventRing_.push("cycle_started", mode);
 
@@ -160,10 +279,10 @@ export class SleepCoordinator {
         // Persist repaired resumability before starting
         this.lastRun = { ...this.lastRun, resumable: true, formatVersion: 2 };
         this.persistLastRun_();
-        return this.start("resume", level);
+        return this.beginRun("resume", level, undefined, undefined, false);
       }
       if (this.lastRun.resumable) {
-        return this.start("resume", level);
+        return this.beginRun("resume", level, undefined, undefined, false);
       }
       return { status: "not_resumable", reason: "Last run is not resumable" };
     }
@@ -207,7 +326,7 @@ export class SleepCoordinator {
     this.lastRun = {
       runId: this.activeRun.runId,
       attemptedAt: this.activeRun.startedAt,
-      finishedAt: Date.now(),
+      finishedAt: this.now_(),
       status: result.status,
       report: result.report ? redactSecrets(result.report).slice(0, MAX_REPORT_LENGTH) : undefined,
       resumable: result.resumable,
@@ -219,6 +338,7 @@ export class SleepCoordinator {
     this.abortController = null;
     this.pendingCancel_ = false;
     this.persistLastRun_();
+    this.armScheduleTimer_();
   }
 
   private stepCounts_(): { completedSteps: number; failedSteps: number } {
@@ -293,6 +413,10 @@ export class SleepCoordinator {
    * waiters observe the closed run. Safe to call repeatedly.
    */
   shutdown(): void {
+    if (this.dueTimer_) {
+      clearTimeout(this.dueTimer_);
+      this.dueTimer_ = null;
+    }
     if (this.activeRun) {
       this.abortController?.abort();
       this.eventRing_.push("run_interrupted");
@@ -300,7 +424,7 @@ export class SleepCoordinator {
       this.lastRun = {
         runId: this.activeRun.runId,
         attemptedAt: this.activeRun.startedAt,
-        finishedAt: Date.now(),
+        finishedAt: this.now_(),
         status: "interrupted",
         resumable: true,
         completedSteps,
@@ -316,8 +440,7 @@ export class SleepCoordinator {
     // must not consume the entire service drain window waiting for events that
     // will never arrive in a shutting-down daemon.
     this.eventRing_.setTerminal();
-    this.broker_.setRunTerminal();
-    try { this.broker_.close(""); } catch { /* best effort */ }
+    this.broker_.shutdown();
   }
 
   get abortSignal(): AbortSignal | null {

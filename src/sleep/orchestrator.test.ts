@@ -231,6 +231,37 @@ describe("#175/#1353 sleep orchestrator integration", () => {
     } finally { env.cleanup(); }
   });
 
+  it("3c. #1968: a provider_unavailable lease loss stops as a blocker and stays resumable", async () => {
+    const dates = recentPrevDayDates();
+    const env = await setupTestEnv({
+      today: dates.todayIso,
+      seedMessages: 0,
+      preseedPreviousDayLock: {
+        dateStr: dates.previousStr,
+        steps: { "daily-summary": { status: "failed" } },
+        ageDaysAtNow: 1,
+      },
+    });
+    const db = getMemoryDb(env.memory)!;
+    db.prepare("INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)").run(
+      "master", "master:telegram", "user", "yesterday message", env.now - 86_400_000 + 3_600_000,
+    );
+    // The completion was rejected on lease expiry and the next admission was
+    // refused as provider_unavailable — the run must remain resumable.
+    env.runtime.setError("Update the summary incorporating", Object.assign(
+      new Error("Runtime completion admission refused (provider_unavailable)"),
+      { code: "provider_unavailable" },
+    ));
+
+    try {
+      const result = await runSleepCycle(baseOpts(env, { fresh: true }));
+      expect(result.status).toBe("failed");
+      expect(result.resumable, "lease loss must be resumable for the next holder").toBe(true);
+      expect(result.watermarkAdvanced).toBe(false);
+      expect(metaGet(db, "sleep_last_success_ts")).toBeNull();
+    } finally { env.cleanup(); }
+  });
+
   it("4. essential step failure — watermark does NOT advance", async () => {
     const env = await setupTestEnv({ seedMessages: 5 });
     defaultCannedResponses(env);

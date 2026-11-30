@@ -14,6 +14,7 @@ import { AbmindService, AbmindRequestLedger } from "./abmind-service.js";
 import type { AbmindRequestV1, ServiceCallContext, AbmindMethod } from "./abmind-protocol.js";
 import { ABMIND_PROTOCOL_VERSION } from "./abmind-protocol.js";
 import type { ExecutionIdentity } from "./host-integration/types.js";
+import { TOOL_EVIDENCE_MARKER } from "./sleep/session-classification.js";
 
 const PRINCIPAL = "hermes-user";
 
@@ -394,6 +395,72 @@ describe("private.lifecycle* RPCs", () => {
       expect(second.result).toEqual(first.result);
     }
     expect(manager.recorded.filter(m => m.content === "replay me")).toHaveLength(1);
+  });
+
+  it("#1968 observeTool holds a summary and completeTurn writes it as one marked row", async () => {
+    const observed = await service.handle(
+      makeRequest("private.lifecycleObserveTool", {
+        identity: identity({ executionId: "turn-tools" }),
+        tool: "shell",
+        outcome: "ran tests",
+        status: "ok",
+      }),
+      makeContext(),
+    );
+    expect(observed.ok).toBe(true);
+    if (observed.ok) expect(observed.result).toMatchObject({ status: "held", executionId: "turn-tools", held: 1 });
+
+    const completed = await service.handle(
+      makeRequest("private.lifecycleCompleteTurn", {
+        identity: identity({ executionId: "turn-tools" }),
+        user: { content: "run tests" },
+        assistant: { content: "green" },
+        tools: [{ tool: "read", outcome: "read the file", status: "ok" }],
+      }, "key-tools-1"),
+      makeContext(),
+    );
+    expect(completed.ok).toBe(true);
+    if (completed.ok) expect(completed.result).toMatchObject({ status: "recorded" });
+    expect(manager.recorded.map(m => [m.role, m.content])).toEqual([
+      ["user", "run tests"],
+      ["assistant", "green"],
+      ["assistant", expect.stringContaining(TOOL_EVIDENCE_MARKER)],
+    ]);
+    const toolRow = manager.recorded[2]!.content;
+    expect(toolRow).toContain("shell");
+    expect(toolRow).toContain("read");
+  });
+
+  it("#1968 endSession releases held summaries", async () => {
+    await service.handle(
+      makeRequest("private.lifecycleObserveTool", {
+        identity: identity({ executionId: "turn-end" }),
+        tool: "shell",
+        outcome: "pending",
+        status: "ok",
+      }),
+      makeContext(),
+    );
+    const ended = await service.handle(
+      makeRequest("private.lifecycleEndSession", { identity: identity({ executionId: "turn-end" }) }),
+      makeContext(),
+    );
+    expect(ended.ok).toBe(true);
+    if (ended.ok) expect(ended.result).toEqual({ status: "ended", discarded: 1 });
+  });
+
+  it("#1968 observeTool rejects a malformed summary at the RPC boundary", async () => {
+    const res = await service.handle(
+      makeRequest("private.lifecycleObserveTool", {
+        identity: identity(),
+        tool: "shell",
+        outcome: "ran tests",
+        status: "maybe",
+      }),
+      makeContext(),
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.code).toBe("validation_error");
   });
 
   it("observation returns diagnostic-only receipts without retaining text", async () => {

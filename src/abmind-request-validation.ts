@@ -191,7 +191,18 @@ function validateLifecycleStartSessionPayload(payload: unknown): string | null {
   const identityError = validateLifecycleIdentityPayload(payload);
   if (identityError) return identityError;
   const p = payload as Record<string, unknown>;
-  return isFiniteNumber(p.maxChars) ? null : "maxChars must be a finite number";
+  if (!isFiniteNumber(p.maxChars)) return "maxChars must be a finite number";
+  if (p.reason !== undefined && (typeof p.reason !== "string" || p.reason.length > 128)) {
+    return "reason must be a string within 128 chars";
+  }
+  if (p.fullContext !== undefined && typeof p.fullContext !== "boolean") {
+    return "fullContext must be a boolean";
+  }
+  if (p.modelContextTokens !== undefined
+    && (typeof p.modelContextTokens !== "number" || !Number.isFinite(p.modelContextTokens) || p.modelContextTokens < 1)) {
+    return "modelContextTokens must be a positive finite number";
+  }
+  return null;
 }
 
 function validateLifecyclePrepareTurnPayload(payload: unknown): string | null {
@@ -205,6 +216,15 @@ function validateLifecyclePrepareTurnPayload(payload: unknown): string | null {
   if (cap !== undefined) {
     for (const field of ["maxItems", "maxOutputBytes", "deadlineMs"] as const) {
       if (cap[field] !== undefined && !isFiniteNumber(cap[field])) return `capacity.${field} must be a finite number`;
+    }
+  }
+  if (p.turn !== undefined) {
+    if (typeof p.turn !== "object" || p.turn === null || Array.isArray(p.turn)) {
+      return "turn must be an object";
+    }
+    const kind = (p.turn as Record<string, unknown>).kind;
+    if (kind !== "user" && kind !== "scheduled" && kind !== "synthetic") {
+      return "turn.kind must be user, scheduled, or synthetic";
     }
   }
   return null;
@@ -245,6 +265,55 @@ function validateLifecycleStorePayload(payload: unknown): string | null {
   if (typeof p.contentEn !== "string" || !p.contentEn.trim()) return "contentEn must be a non-empty string";
   if (typeof p.contentOriginal !== "string" || !p.contentOriginal.trim()) return "contentOriginal must be a non-empty string";
   if (typeof p.memoryType !== "string" || !p.memoryType.trim()) return "memoryType must be a non-empty string";
+  if (p.sealedLabel !== undefined && (typeof p.sealedLabel !== "string" || !p.sealedLabel.trim() || p.sealedLabel.length > 512)) {
+    return "sealedLabel must be a non-empty string within 512 chars";
+  }
+  if (p.sealedKeyword !== undefined && (typeof p.sealedKeyword !== "string" || p.sealedKeyword.length > 128)) {
+    return "sealedKeyword must be a string within 128 chars";
+  }
+  return null;
+}
+
+function validateLifecycleCompleteTurnPayload(payload: unknown): string | null {
+  const identityError = validateLifecycleIdentityPayload(payload);
+  if (identityError) return identityError;
+  const p = payload as Record<string, unknown>;
+  if (p.purpose !== undefined && p.purpose !== "conversation" && p.purpose !== "work") {
+    return "purpose must be 'conversation' or 'work'";
+  }
+  if (p.tools !== undefined) {
+    if (!Array.isArray(p.tools) || p.tools.length > 32) return "tools must be an array of at most 32 summaries";
+    for (const entry of p.tools) {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        return "tool summaries must be objects";
+      }
+      const t = entry as Record<string, unknown>;
+      if (typeof t.tool !== "string" || !t.tool.trim() || t.tool.length > 128) {
+        return "tool name must be a non-empty string within 128 chars";
+      }
+      if (typeof t.outcome !== "string" || !t.outcome.trim() || t.outcome.length > 1024) {
+        return "tool outcome must be a non-empty string within 1024 chars";
+      }
+      if (t.status !== "ok" && t.status !== "error") return "tool status must be ok or error";
+    }
+  }
+  return null;
+}
+
+function validateLifecycleObserveToolPayload(payload: unknown): string | null {
+  const identityError = validateLifecycleIdentityPayload(payload);
+  if (identityError) return identityError;
+  const p = payload as Record<string, unknown>;
+  if (typeof p.tool !== "string" || !p.tool.trim() || p.tool.length > 128) {
+    return "tool must be a non-empty string within 128 chars";
+  }
+  if (typeof p.outcome !== "string" || !p.outcome.trim() || p.outcome.length > 1024) {
+    return "outcome must be a non-empty string within 1024 chars";
+  }
+  if (p.status !== "ok" && p.status !== "error") return "status must be ok or error";
+  if (p.executionId !== undefined && (typeof p.executionId !== "string" || !p.executionId.trim())) {
+    return "executionId must be a non-empty string";
+  }
   return null;
 }
 
@@ -433,10 +502,12 @@ const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "private.modelContext": validateModelContextPayload,
   "private.lifecycleStartSession": validateLifecycleStartSessionPayload,
   "private.lifecyclePrepareTurn": validateLifecyclePrepareTurnPayload,
-  "private.lifecycleCompleteTurn": validateLifecycleIdentityPayload,
+  "private.lifecycleCompleteTurn": validateLifecycleCompleteTurnPayload,
   "private.lifecycleStore": validateLifecycleStorePayload,
   "private.lifecycleCheckpoint": validateLifecycleCheckpointPayload,
   "private.lifecycleObserve": validateLifecycleObservePayload,
+  "private.lifecycleObserveTool": validateLifecycleObserveToolPayload,
+  "private.lifecycleEndSession": validateLifecycleIdentityPayload,
   "private.dreamQuestions.list": validateDreamListPayload,
   "private.dreamQuestions.dismiss": validateDreamDismissPayload,
   "private.actions.list": validateActionsListPayload,

@@ -15,8 +15,10 @@ import { HostMemoryLifecycle } from "./host-integration/lifecycle.js";
 import type {
   StartSessionInput, PrepareTurnInput, CompleteTurnInput,
   ExplicitStoreInput, CheckpointInput,
+  ObserveToolInput, EndSessionInput,
 } from "./host-integration/types.js";
 import { validateIdentity } from "./host-integration/identity.js";
+import type { HostSessionStateStore } from "./host-integration/session-state.js";
 import type { ObservationSink } from "./host-integration/observations.js";
 import { OBSERVATION_WINDOW_MAX, OBSERVATION_WINDOW_TTL_MS } from "./host-integration/observations.js";
 import type { SleepCoordinator } from "./sleep-service/sleep-coordinator.js";
@@ -152,25 +154,40 @@ function resolveLifecycleWriter(
 export function dispatchLifecycleStartSession(
   manager: MemoryManager,
   context: ServiceCallContext | undefined,
+  sessionState: HostSessionStateStore,
+  sleepCoordinator: SleepCoordinator | null,
   input: StartSessionInput,
 ): Promise<AbmindMethodMap["private.lifecycleStartSession"]["output"]> {
   if (!context) throw new Error("Context required for lifecycle call");
-  return new HostMemoryLifecycle(manager, { writerId: context.principalId, failOpen: false }).startSession(input);
+  return new HostMemoryLifecycle(manager, {
+    writerId: context.principalId,
+    failOpen: false,
+    sessionState,
+    lastSleepRun: () => sleepCoordinator?.lastFinishedRun ?? null,
+  }).startSession(input);
 }
 
 export function dispatchLifecyclePrepareTurn(
   manager: MemoryManager,
   context: ServiceCallContext | undefined,
+  sessionState: HostSessionStateStore,
+  sleepCoordinator: SleepCoordinator | null,
   input: PrepareTurnInput,
 ): Promise<AbmindMethodMap["private.lifecyclePrepareTurn"]["output"]> {
   if (!context) throw new Error("Context required for lifecycle call");
-  return new HostMemoryLifecycle(manager, { writerId: context.principalId, failOpen: false }).prepareTurn(input);
+  return new HostMemoryLifecycle(manager, {
+    writerId: context.principalId,
+    failOpen: false,
+    sessionState,
+    lastSleepRun: () => sleepCoordinator?.lastFinishedRun ?? null,
+  }).prepareTurn(input);
 }
 
 export function dispatchLifecycleCompleteTurn(
   manager: MemoryManager,
   context: ServiceCallContext | undefined,
   lifecycleOwners: ReadonlySet<string>,
+  sessionState: HostSessionStateStore,
   input: CompleteTurnInput,
 ): AbmindMethodMap["private.lifecycleCompleteTurn"]["output"] {
   const gate = resolveLifecycleWriter((input as { identity?: unknown }).identity, lifecycleOwners);
@@ -180,7 +197,27 @@ export function dispatchLifecycleCompleteTurn(
       ? { status: "failed", diagnostic: { operation: "lifecycleCompleteTurn", code: gate.code, message: gate.message } }
       : { status: "skipped", reason: "not_owner" }) as unknown as AbmindMethodMap["private.lifecycleCompleteTurn"]["output"];
   }
-  return new HostMemoryLifecycle(manager, { writerId: gate.writerId, failOpen: false }).completeTurn(input);
+  return new HostMemoryLifecycle(manager, { writerId: gate.writerId, failOpen: false, sessionState }).completeTurn(input);
+}
+
+export function dispatchLifecycleObserveTool(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  sessionState: HostSessionStateStore,
+  input: ObserveToolInput,
+): AbmindMethodMap["private.lifecycleObserveTool"]["output"] {
+  if (!context) throw new Error("Context required for lifecycle call");
+  return new HostMemoryLifecycle(manager, { writerId: context.principalId, failOpen: false, sessionState }).observeTool(input);
+}
+
+export function dispatchLifecycleEndSession(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  sessionState: HostSessionStateStore,
+  input: EndSessionInput,
+): AbmindMethodMap["private.lifecycleEndSession"]["output"] {
+  if (!context) throw new Error("Context required for lifecycle call");
+  return new HostMemoryLifecycle(manager, { writerId: context.principalId, failOpen: false, sessionState }).endSession(input);
 }
 
 export async function dispatchLifecycleStore(
@@ -387,7 +424,7 @@ export async function dispatchSleep(
     case "sleep.runtime.open": {
       const op = p as AbmindMethodMap["sleep.runtime.open"]["input"];
       const capabilities = op.capabilities?.proposalOnly === true ? { proposalOnly: true } : undefined;
-      return coordinator.runtimeBroker.open(op.providerInstanceId, capabilities);
+      return coordinator.openRuntimeLease(op.providerInstanceId, capabilities, op.standing === true);
     }
     case "sleep.runtime.next": {
       const np = p as AbmindMethodMap["sleep.runtime.next"]["input"];
@@ -438,6 +475,8 @@ export type OpsHandlerMethod =
   | "private.lifecycleStore"
   | "private.lifecycleObserve"
   | "private.lifecycleCheckpoint"
+  | "private.lifecycleObserveTool"
+  | "private.lifecycleEndSession"
   | "operational.submitDraft"
   | "operational.listDrafts"
   | "operational.getMemory"
@@ -470,12 +509,14 @@ export const OPS_HANDLERS: {
   "system.health": (deps) => dispatchHealth(deps.serviceInfo()),
   "system.status": (deps) => dispatchStatus(deps.serviceInfo()),
   "system.capabilities": (deps) => dispatchCapabilities(deps.serviceInfo()),
-  "private.lifecycleStartSession": (deps, input) => dispatchLifecycleStartSession(deps.manager, deps.context, input),
-  "private.lifecyclePrepareTurn": (deps, input) => dispatchLifecyclePrepareTurn(deps.manager, deps.context, input),
-  "private.lifecycleCompleteTurn": (deps, input) => dispatchLifecycleCompleteTurn(deps.manager, deps.context, deps.lifecycleOwners, input),
+  "private.lifecycleStartSession": (deps, input) => dispatchLifecycleStartSession(deps.manager, deps.context, deps.sessionState, deps.sleepCoordinator, input),
+  "private.lifecyclePrepareTurn": (deps, input) => dispatchLifecyclePrepareTurn(deps.manager, deps.context, deps.sessionState, deps.sleepCoordinator, input),
+  "private.lifecycleCompleteTurn": (deps, input) => dispatchLifecycleCompleteTurn(deps.manager, deps.context, deps.lifecycleOwners, deps.sessionState, input),
   "private.lifecycleStore": (deps, input) => dispatchLifecycleStore(deps.manager, deps.context, input),
   "private.lifecycleObserve": (deps, input) => dispatchLifecycleObserve(deps.observationSink, input),
   "private.lifecycleCheckpoint": (deps, input) => dispatchLifecycleCheckpoint(deps.manager, deps.context, deps.lifecycleOwners, input),
+  "private.lifecycleObserveTool": (deps, input) => dispatchLifecycleObserveTool(deps.manager, deps.context, deps.sessionState, input),
+  "private.lifecycleEndSession": (deps, input) => dispatchLifecycleEndSession(deps.manager, deps.context, deps.sessionState, input),
   "operational.submitDraft": (deps, input) => dispatchOperational(deps.operational!, "operational.submitDraft", input),
   "operational.listDrafts": (deps, input) => dispatchOperational(deps.operational!, "operational.listDrafts", input),
   "operational.getMemory": (deps, input) => dispatchOperational(deps.operational!, "operational.getMemory", input),

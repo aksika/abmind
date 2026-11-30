@@ -29,7 +29,7 @@ import {
 import type { ProposalSnapshot } from "./proposals.js";
 import type { WriteReceipt } from "./receipts.js";
 import type { SessionPurpose } from "./session-classification.js";
-import { purposeOfSession } from "./session-classification.js";
+import { isToolEvidenceContent, purposeOfSession } from "./session-classification.js";
 
 const TAG = "extract-proposals";
 
@@ -68,7 +68,11 @@ export function collectOfferedMessages(
   for (const r of rows) {
     if (r.content.startsWith("[SYSTEM")) continue;
     if (r.timestamp > coveredThroughTs) continue;
-    out.push({ id: r.id, role: r.role, content: r.content, ts: r.timestamp, purpose: purposeOfSession(r.session_id) });
+    // #1968: tool-evidence rows are technical input even when their session
+    // is conversation. Personal extraction therefore never sees them offered
+    // as personal material; work extraction may.
+    const purpose = isToolEvidenceContent(r.content) ? "work" : purposeOfSession(r.session_id);
+    out.push({ id: r.id, role: r.role, content: r.content, ts: r.timestamp, purpose });
     // One past the cap: the caller distinguishes "exactly at budget" from
     // "more messages exist than extraction can offer".
     if (out.length > EXTRACTION_BATCH_MESSAGES * MAX_EXTRACTION_BATCHES) break;

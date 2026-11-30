@@ -19,6 +19,7 @@ import type {
   StartSessionInput, StartSessionResult, PrepareTurnInput, PrepareTurnResult,
   CompleteTurnInput, CompleteTurnResult,
   ExplicitStoreInput, CheckpointInput, CheckpointResult,
+  ObserveToolInput, ObserveToolResult, EndSessionInput, EndSessionResult,
 } from "./host-integration/types.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
 import { redactSecrets } from "./redact-secrets.js";
@@ -252,6 +253,9 @@ export interface AbmindMethodMap {
   "private.lifecycleCompleteTurn": { input: CompleteTurnInput; output: CompleteTurnResult };
   "private.lifecycleStore": { input: ExplicitStoreInput; output: InstantStoreResult };
   "private.lifecycleCheckpoint": { input: CheckpointInput; output: CheckpointResult };
+  // #1968 — daemon-held per-turn tool evidence and session release.
+  "private.lifecycleObserveTool": { input: ObserveToolInput; output: ObserveToolResult };
+  "private.lifecycleEndSession": { input: EndSessionInput; output: EndSessionResult };
   // #1515/#1965: durable Dreamy clarification questions. `list` is a read;
   // `dismiss` is a single-row state-CAS mutation (idempotency required).
   // Asking is abmind-owned (offer in the owner recall packet) and resolution
@@ -304,7 +308,13 @@ export interface AbmindMethodMap {
     };
   };
   "sleep.runtime.open": {
-    input: { providerInstanceId: string; capabilities?: { proposalOnly?: boolean } };
+    input: {
+      providerInstanceId: string;
+      capabilities?: { proposalOnly?: boolean };
+      /** #1968: a standing lease survives run end (serveSleep). Absent keeps
+       * the historical per-run lease. */
+      standing?: boolean;
+    };
     output: { status: "ok" | "already_open" | "unavailable"; leaseId?: string; expiresAt?: number };
   };
   "sleep.runtime.next": {
@@ -412,6 +422,10 @@ export interface AbmindTransport {
   negotiate(): Promise<AbmindCapabilitiesV1>;
   request<K extends AbmindMethod>(req: AbmindRequestV1<K>): Promise<AbmindResponseV1<K>>;
   close(): Promise<void>;
+  /** #1968: true only for transports the owner trusts as local. Sealed
+   * plaintext resolution is local-only, so shared tools use this to refuse
+   * before issuing handles that cannot resolve. Absent means not local. */
+  readonly localTrust?: boolean;
 }
 
 // ── Method registry metadata ────────────────────────────────────────────────
@@ -459,12 +473,16 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   "private.getRuntimeStatus": { domain: "private", mutation: "read", maxInputBytes: 1024, maxOutputBytes: 65536 },
   "private.getCoreKnowledge": { domain: "private", mutation: "read", maxInputBytes: 1024, maxOutputBytes: 65536 },
   "private.modelContext": { domain: "private", mutation: "read", maxInputBytes: 1024, maxOutputBytes: 131072 },
-  "private.lifecycleStartSession": { domain: "private", mutation: "read", maxInputBytes: 4096, maxOutputBytes: 65536 },
+  // #1968: the full session context may carry history plus all owner files;
+  // the declared limit matches assembleSessionContext's 128 KiB.
+  "private.lifecycleStartSession": { domain: "private", mutation: "read", maxInputBytes: 4096, maxOutputBytes: 131072 },
   "private.lifecyclePrepareTurn": { domain: "private", mutation: "read", maxInputBytes: 32768, maxOutputBytes: RESPONSE_MAX_BYTES },
   "private.lifecycleCompleteTurn": { domain: "private", mutation: "mutate", safety: "atomic-counter", maxInputBytes: 65536, maxOutputBytes: 1024 },
   "private.lifecycleStore": { domain: "private", mutation: "mutate", safety: "append-idempotent", maxInputBytes: 65536, maxOutputBytes: 8192 },
   "private.lifecycleCheckpoint": { domain: "private", mutation: "mutate", safety: "atomic-counter", maxInputBytes: 65536, maxOutputBytes: 4096 },
   "private.lifecycleObserve": { domain: "private", mutation: "read", maxInputBytes: 32768, maxOutputBytes: 2048 },
+  "private.lifecycleObserveTool": { domain: "private", mutation: "read", maxInputBytes: 4096, maxOutputBytes: 1024 },
+  "private.lifecycleEndSession": { domain: "private", mutation: "read", maxInputBytes: 1024, maxOutputBytes: 1024 },
   "private.dreamQuestions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
   "private.dreamQuestions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
   "private.actions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },

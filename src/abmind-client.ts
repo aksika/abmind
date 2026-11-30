@@ -23,6 +23,7 @@ import type {
   StartSessionInput, StartSessionResult, PrepareTurnInput, PrepareTurnResult,
   CompleteTurnInput, CompleteTurnResult,
   ExplicitStoreInput, CheckpointInput, CheckpointResult,
+  ObserveToolInput, ObserveToolResult, EndSessionInput, EndSessionResult,
 } from "./host-integration/types.js";
 import type { ObservationInput, ObservationReceipt } from "./host-integration/observations.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
@@ -145,6 +146,8 @@ export interface AbmindLifecycleApi {
   store(params: ExplicitStoreInput, idempotencyKey?: string): Promise<InstantStoreResult>;
   checkpoint(params: CheckpointInput, idempotencyKey?: string): Promise<CheckpointResult>;
   observe(params: ObservationInput): Promise<ObservationReceipt>;
+  observeTool(params: ObserveToolInput): Promise<ObserveToolResult>;
+  endSession(params: EndSessionInput): Promise<EndSessionResult>;
 }
 
 export interface AbmindSleepApi {
@@ -154,7 +157,7 @@ export interface AbmindSleepApi {
   cancel(runId: string, idempotencyKey?: string): Promise<{ status: "cancelling" | "already_terminal" | "not_found" | "unavailable" }>;
   events(afterSeq: number, limit?: number, waitMs?: number): Promise<{ runId: string; events: Array<{ seq: number; at: number; event: { type: string; detail?: string } }>; nextSeq: number; gap: boolean; terminal: boolean }>;
   runtime: {
-    open(providerInstanceId: string, idempotencyKey?: string, capabilities?: { proposalOnly?: boolean }): Promise<{ status: "ok" | "already_open" | "unavailable"; leaseId?: string; expiresAt?: number }>;
+    open(providerInstanceId: string, idempotencyKey?: string, capabilities?: { proposalOnly?: boolean }, standing?: boolean): Promise<{ status: "ok" | "already_open" | "unavailable"; leaseId?: string; expiresAt?: number }>;
     next(leaseId: string, waitMs?: number): Promise<{ status: "ok" | "lease_expired" | "no_request" | "closed"; completionRequest?: { completionId: string; runId: string; stepId: string; prompt: string; deadline: number; proposalOnly?: boolean }; heartbeat?: true }>;
     complete(leaseId: string, completionId: string, text: string, idempotencyKey?: string): Promise<{ status: "ok" | "invalid_lease" | "invalid_completion" | "run_terminal" }>;
     fail(leaseId: string, completionId: string, code: string, failure?: { cause: string; detail?: string; commandFingerprint?: string; failureClass?: string; retryAfterMs?: number; reachedModel?: boolean; effects?: string; reasonCode?: string }, idempotencyKey?: string): Promise<{ status: "ok" | "invalid_lease" | "invalid_completion" | "run_terminal" }>;
@@ -234,6 +237,8 @@ export class AbmindClient {
       store: (p, key) => this.call("private.lifecycleStore", p, key),
       checkpoint: (p, key) => this.call("private.lifecycleCheckpoint", p, key),
       observe: (p) => this.call("private.lifecycleObserve", p),
+      observeTool: (p) => this.call("private.lifecycleObserveTool", p),
+      endSession: (p) => this.call("private.lifecycleEndSession", p),
     };
     this.sleep = {
       start: (m, l, f, key) => this.call("sleep.start", { mode: m, level: l, fresh: f }, key),
@@ -242,7 +247,11 @@ export class AbmindClient {
       cancel: (runId, key) => this.call("sleep.cancel", { runId }, key),
       events: (afterSeq, limit, waitMs) => this.call("sleep.events", { afterSeq, limit, waitMs }),
       runtime: {
-        open: (id, key, capabilities) => this.call("sleep.runtime.open", { providerInstanceId: id, ...(capabilities?.proposalOnly === true ? { capabilities: { proposalOnly: true } } : {}) }, key),
+        open: (id, key, capabilities, standing) => this.call("sleep.runtime.open", {
+          providerInstanceId: id,
+          ...(capabilities?.proposalOnly === true ? { capabilities: { proposalOnly: true } } : {}),
+          ...(standing === true ? { standing: true } : {}),
+        }, key),
         next: (leaseId, waitMs) => this.call("sleep.runtime.next", { leaseId, waitMs }),
         complete: (leaseId: string, completionId: string, text: string, outcomeOrKey?: string, key?: string): Promise<{ status: "ok" | "invalid_lease" | "invalid_completion" | "run_terminal" }> => {
           let outcome: string | undefined;
@@ -275,6 +284,12 @@ export class AbmindClient {
         close: (leaseId, key) => this.call("sleep.runtime.close", { leaseId }, key),
       },
     };
+  }
+
+  /** #1968: whether this client's transport is a local trusted context.
+   * Only local transports can resolve sealed plaintext. */
+  get hasLocalTrust(): boolean {
+    return this.transport.localTrust === true;
   }
 
   get capabilities(): AbmindCapabilitiesV1 | null {

@@ -50,6 +50,8 @@ function retryDelay(opts: SignedWssTransportOptions, attempts: number, rng: () =
 }
 
 export class SignedWssTransport implements AbmindTransport {
+  /** Signed peers are never a local trusted context. */
+  readonly localTrust = false;
   private profile: RemoteClientProfileV1;
   private signingKey: string;
   private outbox: RequestOutbox;

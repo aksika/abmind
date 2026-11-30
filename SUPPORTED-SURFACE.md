@@ -58,6 +58,7 @@ or semantic policy objects are accepted.
 - `Level` / `parseLevel` / `DEFAULT_LEVEL`, `hasSleepAuditToday`.
 - `loadSleepSteps`, `SleepStep` — step manifest for display only, not orchestration. `SleepStep` no longer carries `skippable`; step policy (order, prompt file, `timeoutMs`, `essential`, eligibility) lives in `~/.abmind/config/sleep.json`.
 - abmind owns: step ordering, shared variables, wired memory maintenance, essential-step rules, LLM-call budget, checkpoints/resume/catch-up/watermark, and the domain terminal result.
+- #1968 owner-side scheduling: a scheduled run is due when no run is active and either no run has finished or 24 h have passed since the last finished run. A daemon timer starts it when a standing `serveSleep` lease is held; otherwise the run is due and starts when the next standing lease opens. `sleep.runtime.open` accepts `standing: true` (per-run leases keep today's behavior). Automatic resume continues a resumable, non-cancelled run, at most once in a row; cancelled runs resume only through explicit `sleep.resume`. Host-issued `sleep.start` is never refused by the 24 h rule. The clock is injectable through `SleepCoordinatorOptions`.
 - The host owns: scheduling, admission, model/provider transport (including its own retry/fallback before `SleepRuntime.complete()` may reject), agent/session lifecycle, cancellation on shutdown, and delivery.
 - `SleepCompletionRequest.deadlineAt` is the absolute deadline of the current provider attempt: it covers queueing and that attempt's model subcalls. The host must enforce the supplied deadline and must not extend it with its own provider retry clock. Abmind may send a newly refreshed deadline for a later domain retry — the timestamp is per-attempt, not a single immutable logical-step deadline.
 - `SleepCompletionRequest.proposalOnly` (#1859) marks turns where the host must withhold every state-changing tool; the model may only return proposal text that abmind validates and applies. A host declares its enforcement by setting `SleepRuntime.proposalOnlyCapable` (daemon-bridged hosts declare it at `sleep.runtime.open` via `capabilities.proposalOnly`); abmind fails a proposal-only step closed without a model call when the runtime does not declare it.
@@ -67,13 +68,17 @@ or semantic policy objects are accepted.
 ## Backend + IPC
 - `SqliteBackend`, `MemoryBackend`, `createMemoryBackend`.
 
-## Host integration (#1341)
+## Host integration (#1341, universal host model #1968)
 - `ExecutionIdentity`, `HostLifecycleOptions` — identity and options types.
 - `StartSessionInput` / `StartSessionResult`, `PrepareTurnInput` / `PrepareTurnResult`, `CompleteTurnInput` / `CompleteTurnResult`, `ExplicitStoreInput` — lifecycle operation types. `prepareTurn` takes the verbatim turn, trusted context, and host capacity, invokes the common fast core, and returns its owner packet; the redundant explicit recall operation is retired.
+- Universal entry points (#1968): `startSession` optionally returns the full session blocks (`persona`, `profile`, `notes`, `coreFacts`, `recall`, `wakeUp`) via `SessionContextBlocks`; absent `fullContext` keeps the wake-up-only response. `prepareTurn` accepts `TurnFacts` (`user`/`scheduled`/`synthetic`; scheduled and synthetic recall explicitly and never carry a Dreamy question) and returns `SessionRefresh` once after a newer completed/partial sleep. `completeTurn` accepts #1967 purpose and inline tool summaries, and writes one marked tool-evidence row; `observeTool` holds per-turn summaries in the daemon and `endSession` releases them.
+- `HostSessionStateStore` — daemon-shared volatile session state, bounded and idle-expiring. A restart loses only pending summaries and one refresh marker.
 - `HostDiagnostic` — safe error diagnostic type.
 - `HostMemoryLifecycle` — provider-neutral lifecycle service (wraps `MemoryManager`).
 - `validateIdentity`, `isValidIdentityField`, `canAutoWrite`, `buildProvenance` — identity helpers.
 - `renderWakeUp` — neutral bounded-text session renderer. Host-side recall rendering, score/age floors, numeric-ref selection, and local clipping are retired.
+- Shared tools (#1968): `MEMORY_RECALL_TOOL`, `MEMORY_STORE_TOOL`, `SECRET_FIND_TOOL`, `SHARED_TOOL_DEFINITIONS`, `handleMemoryRecallTool`, `handleMemoryStoreTool`, `handleSecretFindTool`. `memory_store` has no quota and gates class 3 to the main origin; `secret_find` is main-origin and local-transport only and returns opaque execution-scoped handles. `SecretHandleStore`, `resolveSealedSecretHandle`, and `secretHandleEnvironmentVariable` let a harness inject plaintext only into a shell child's environment.
+- `serveSleep` — owner-side standing-lease runner extracted from abtars' sleep capability. The harness supplies only `runPrompt`; abmind decides when sleep runs. Works over local and signed transports.
 - Consumers import host-integration types directly from `"abmind"`.
 - Host adapters (Hermes) are not included — see `docs/integration-guide.md` for the integration pattern.
 

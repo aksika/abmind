@@ -8,7 +8,11 @@ import {
   CONSUMED_SESSION_SQL,
   CONVERSATION_SESSION_SQL,
   WORK_SESSION_SQL,
+  PERSONAL_EXTRACTION_SQL,
+  WORK_EXTRACTION_SQL,
+  TOOL_EVIDENCE_MARKER,
   isConsumedSleepSession,
+  isToolEvidenceContent,
   purposeOfSession,
   scopeOfSession,
   storageSessionIdFor,
@@ -68,6 +72,29 @@ describe("session classification", () => {
     expect(storageSessionIdFor("conv-1", undefined)).toBe("conv-1");
     expect(storageSessionIdFor("conv-1", "conversation")).toBe("conv-1");
     expect(storageSessionIdFor("conv-1", "work")).toBe("work:conv-1");
+  });
+
+  it("#1968 tool evidence is personal-excluded and work-readable", () => {
+    const toolRow = `${TOOL_EVIDENCE_MARKER}\n- shell (ok): ran tests`;
+    expect(isToolEvidenceContent(toolRow)).toBe(true);
+    expect(isToolEvidenceContent("ordinary assistant reply")).toBe(false);
+
+    const db = new Database(":memory:");
+    try {
+      db.exec("CREATE TABLE messages (session_id TEXT NOT NULL, content TEXT NOT NULL)");
+      const insert = db.prepare("INSERT INTO messages (session_id, content) VALUES (?, ?)");
+      insert.run("plain-conversation", "personal text");
+      insert.run("plain-conversation", toolRow);
+      insert.run("work:session", "work text");
+      const ids = (sql: string): string[] =>
+        (db.prepare(`SELECT content FROM messages WHERE ${sql} ORDER BY rowid`).all() as Array<{ content: string }>)
+          .map((row) => row.content);
+
+      expect(ids(PERSONAL_EXTRACTION_SQL)).toEqual(["personal text"]);
+      expect(ids(WORK_EXTRACTION_SQL)).toEqual([toolRow, "work text"]);
+    } finally {
+      db.close();
+    }
   });
 
   it("SQL fragments agree with the TypeScript rule", () => {

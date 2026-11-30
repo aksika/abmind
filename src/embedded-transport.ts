@@ -3,6 +3,7 @@ import { ABMIND_PROTOCOL_VERSION, errorBodyV1 } from "./abmind-protocol.js";
 import type { AbmindService } from "./abmind-service.js";
 
 export class EmbeddedTransport implements AbmindTransport {
+  readonly localTrust = true;
   private service: AbmindService;
   private context: ServiceCallContext;
   private closed = false;

@@ -170,11 +170,18 @@ export class RuntimeBroker {
   private pendingCompletion: CompletionRequest | null = null;
   private nextWaiters: RuntimeNextWaiter[] = [];
   private runTerminal = false;
+  /** #1968: a standing lease survives run end; a per-run lease does not. */
+  private leaseStanding = false;
 
-  open(providerInstanceId: string, capabilities?: RuntimeProviderCapabilities): { status: "ok" | "already_open" | "unavailable"; leaseId?: string; expiresAt?: number } {
+  open(
+    providerInstanceId: string,
+    capabilities?: RuntimeProviderCapabilities,
+    standing = false,
+  ): { status: "ok" | "already_open" | "unavailable"; leaseId?: string; expiresAt?: number } {
     if (this.leaseId && Date.now() >= this.leaseExpiresAt) this.expireLease(this.leaseId, new Error("Runtime provider lease expired"));
     if (this.leaseId) return { status: "already_open" };
     this.leaseId = randomUUID().slice(0, 12);
+    this.leaseStanding = standing;
     this.refreshLease();
     this.providerInstanceId = providerInstanceId;
     this.providerCapabilities = { ...(capabilities ?? {}) };
@@ -189,6 +196,22 @@ export class RuntimeBroker {
   }
 
   setRunTerminal(): void {
+    if (this.leaseStanding && this.leaseId) {
+      // A standing lease serves the next run: settle any stray completion,
+      // reset the terminal state, and keep polling healthy between runs.
+      if (this.pendingCompletion) {
+        this.settlePending({
+          completionId: this.pendingCompletion.completionId,
+          reason: "run_terminal",
+          error: new Error("Sleep run is terminal"),
+          revokeLease: false,
+        });
+      }
+      this.runTerminal = false;
+      this.refreshLease();
+      this.wakeNext();
+      return;
+    }
     this.runTerminal = true;
     if (this.pendingCompletion) {
       this.settlePending({
@@ -200,6 +223,26 @@ export class RuntimeBroker {
     } else if (this.leaseId) {
       this.expireLease(this.leaseId);
     }
+    this.wakeNext();
+  }
+
+  /** #1968: whether this lease was declared standing at open. */
+  get hasStandingLease(): boolean {
+    return this.leaseId !== null && this.leaseStanding && Date.now() < this.leaseExpiresAt;
+  }
+
+  /** #1968: daemon shutdown revokes either kind of lease. */
+  shutdown(): void {
+    this.runTerminal = true;
+    if (this.pendingCompletion) {
+      this.settlePending({
+        completionId: this.pendingCompletion.completionId,
+        reason: "run_terminal",
+        error: new Error("Sleep service is shutting down"),
+        revokeLease: true,
+      });
+    }
+    if (this.leaseId) this.expireLease(this.leaseId);
     this.wakeNext();
   }
 
@@ -399,6 +442,7 @@ export class RuntimeBroker {
     this.leaseTimer = null;
     this.leaseId = null;
     this.leaseExpiresAt = 0;
+    this.leaseStanding = false;
     this.providerInstanceId = null;
     this.providerCapabilities = {};
     if (this.pendingCompletion) {

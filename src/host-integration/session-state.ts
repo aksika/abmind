@@ -1,0 +1,196 @@
+/**
+ * host-integration/session-state.ts — volatile per-session lifecycle state.
+ *
+ * The daemon builds one store and shares it across every lifecycle call. It
+ * holds only in-memory facts that cannot be derived from durable memory:
+ * per-turn tool summaries reported by hosts that cannot keep state between
+ * hooks, and the sleep marker a session last observed. Nothing here is
+ * persisted; a daemon restart loses pending summaries and at most one
+ * post-sleep refresh.
+ *
+ * Bounds are deliberate: sessions expire after idle, executions per session
+ * and summaries per execution are capped, and every summary is bounded and
+ * redacted before it is held.
+ */
+
+import { redactSecrets } from "../redact-secrets.js";
+import type { ExecutionIdentity, ToolSummary } from "./types.js";
+
+/** One execution's pending summaries, insertion-ordered for stable output. */
+interface PendingExecution {
+  summaries: ToolSummary[];
+}
+
+interface SessionRecord {
+  marker: number | null;
+  lastAccess: number;
+  executions: Map<string, PendingExecution>;
+}
+
+export interface HostSessionStateOptions {
+  /** Injectable clock; defaults to Date.now. */
+  readonly now?: () => number;
+  /** A session with no lifecycle call for this long is discarded. */
+  readonly idleMs?: number;
+  readonly maxSessions?: number;
+  readonly maxExecutionsPerSession?: number;
+  readonly maxSummariesPerExecution?: number;
+  readonly maxSummaryBytes?: number;
+}
+
+export const HOST_SESSION_IDLE_MS = 30 * 60_000;
+export const HOST_SESSION_MAX_SESSIONS = 512;
+export const HOST_SESSION_MAX_EXECUTIONS = 64;
+export const HOST_SESSION_MAX_SUMMARIES = 32;
+export const HOST_SESSION_MAX_SUMMARY_BYTES = 1024;
+
+const SESSION_SEPARATOR = "\u0000";
+
+function sessionKey(identity: ExecutionIdentity): string {
+  return `${identity.principalId}${SESSION_SEPARATOR}${identity.host}${SESSION_SEPARATOR}${identity.conversationId}`;
+}
+
+export class HostSessionStateStore {
+  private readonly now: () => number;
+  private readonly idleMs: number;
+  private readonly maxSessions: number;
+  private readonly maxExecutionsPerSession: number;
+  private readonly maxSummariesPerExecution: number;
+  private readonly maxSummaryBytes: number;
+  private readonly sessions = new Map<string, SessionRecord>();
+
+  constructor(options: HostSessionStateOptions = {}) {
+    this.now = options.now ?? Date.now;
+    this.idleMs = options.idleMs ?? HOST_SESSION_IDLE_MS;
+    this.maxSessions = options.maxSessions ?? HOST_SESSION_MAX_SESSIONS;
+    this.maxExecutionsPerSession = options.maxExecutionsPerSession ?? HOST_SESSION_MAX_EXECUTIONS;
+    this.maxSummariesPerExecution = options.maxSummariesPerExecution ?? HOST_SESSION_MAX_SUMMARIES;
+    this.maxSummaryBytes = options.maxSummaryBytes ?? HOST_SESSION_MAX_SUMMARY_BYTES;
+  }
+
+  /** Read without creating. Expired sessions are never returned. */
+  peek(identity: ExecutionIdentity): { marker: number | null } | undefined {
+    this.expire();
+    const record = this.sessions.get(sessionKey(identity));
+    if (!record) return undefined;
+    record.lastAccess = this.now();
+    return { marker: record.marker };
+  }
+
+  /** Read or create a session; returns the current sleep marker. */
+  touch(identity: ExecutionIdentity): { marker: number | null } {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    return { marker: record.marker };
+  }
+
+  setMarker(identity: ExecutionIdentity, marker: number | null): void {
+    const record = this.recordFor(identity);
+    record.marker = marker;
+    record.lastAccess = this.now();
+  }
+
+  /** Advance the marker only when the stored value is older. */
+  advanceMarker(identity: ExecutionIdentity, marker: number): void {
+    const record = this.recordFor(identity);
+    if (record.marker === null || marker > record.marker) record.marker = marker;
+    record.lastAccess = this.now();
+  }
+
+  /** Hold one bounded, redacted tool summary for an execution. */
+  holdToolSummary(
+    identity: ExecutionIdentity,
+    executionId: string,
+    summary: ToolSummary,
+  ): { held: boolean; count: number } {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    let execution = record.executions.get(executionId);
+    if (!execution) {
+      if (record.executions.size >= this.maxExecutionsPerSession) {
+        const oldest = record.executions.keys().next();
+        if (!oldest.done) record.executions.delete(oldest.value);
+      }
+      execution = { summaries: [] };
+      record.executions.set(executionId, execution);
+    }
+    if (execution.summaries.length >= this.maxSummariesPerExecution) {
+      return { held: false, count: execution.summaries.length };
+    }
+    const bounded: ToolSummary = {
+      tool: summary.tool.slice(0, 128),
+      outcome: redactSecrets(summary.outcome).slice(0, this.maxSummaryBytes),
+      status: summary.status,
+    };
+    if (!bounded.tool || !bounded.outcome) {
+      return { held: false, count: execution.summaries.length };
+    }
+    execution.summaries.push(bounded);
+    return { held: true, count: execution.summaries.length };
+  }
+
+  /** Copy and remove the held summaries for one execution. */
+  takeToolSummaries(identity: ExecutionIdentity, executionId: string): ToolSummary[] {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    const execution = record.executions.get(executionId);
+    if (!execution) return [];
+    record.executions.delete(executionId);
+    return [...execution.summaries];
+  }
+
+  /** Drop every held summary for one execution without returning them. */
+  discardExecution(identity: ExecutionIdentity, executionId: string): number {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    const execution = record.executions.get(executionId);
+    if (!execution) return 0;
+    record.executions.delete(executionId);
+    return execution.summaries.length;
+  }
+
+  /** Release all state for a session; returns discarded summary count. */
+  endSession(identity: ExecutionIdentity): number {
+    this.expire();
+    const key = sessionKey(identity);
+    const record = this.sessions.get(key);
+    if (!record) return 0;
+    this.sessions.delete(key);
+    let discarded = 0;
+    for (const execution of record.executions.values()) discarded += execution.summaries.length;
+    return discarded;
+  }
+
+  /** Number of live sessions, for tests and bounded diagnostics. */
+  size(): number {
+    this.expire();
+    return this.sessions.size;
+  }
+
+  private recordFor(identity: ExecutionIdentity): SessionRecord {
+    this.expire();
+    const key = sessionKey(identity);
+    const existing = this.sessions.get(key);
+    if (existing) {
+      // Re-insert to keep Map order aligned with last access (LRU eviction).
+      this.sessions.delete(key);
+      this.sessions.set(key, existing);
+      return existing;
+    }
+    const created: SessionRecord = { marker: null, lastAccess: this.now(), executions: new Map() };
+    this.sessions.set(key, created);
+    while (this.sessions.size > this.maxSessions) {
+      const oldest = this.sessions.keys().next();
+      if (oldest.done) break;
+      this.sessions.delete(oldest.value);
+    }
+    return created;
+  }
+
+  private expire(): void {
+    const cutoff = this.now() - this.idleMs;
+    for (const [key, record] of this.sessions) {
+      if (record.lastAccess < cutoff) this.sessions.delete(key);
+    }
+  }
+}

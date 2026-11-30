@@ -15,6 +15,7 @@ import type { MemoryManager } from "./memory-manager.js";
 import { OwnedAuthorizationError } from "./owned-recall.js";
 import type { OperationalMemoryApi } from "./imemory-system.js";
 import { ObservationSink } from "./host-integration/observations.js";
+import { HostSessionStateStore } from "./host-integration/session-state.js";
 import type { SleepCoordinator } from "./sleep-service/sleep-coordinator.js";
 import { AbmindRequestLedger } from "./abmind-request-ledger.js";
 import type { InFlightMutation } from "./abmind-request-ledger.js";
@@ -77,6 +78,8 @@ export interface ServiceDispatchDeps {
   context: ServiceCallContext | undefined;
   lifecycleOwners: ReadonlySet<string>;
   observationSink: ObservationSink;
+  /** One volatile store shared by every lifecycle call on this daemon. */
+  sessionState: HostSessionStateStore;
   operational: OperationalMemoryApi | null;
   sleepCoordinator: SleepCoordinator | null;
   serviceInfo: () => ServiceInfo;
@@ -98,6 +101,7 @@ export class AbmindService {
   private readonly manager: MemoryManager;
   private readonly lifecycleOwners: ReadonlySet<string>;
   private readonly observationSink = new ObservationSink();
+  private readonly sessionState = new HostSessionStateStore();
   private readonly operational: OperationalMemoryApi | null;
   readonly ledger: AbmindRequestLedger | null;
   private closed = false;
@@ -464,6 +468,7 @@ export class AbmindService {
       context,
       lifecycleOwners: this.lifecycleOwners,
       observationSink: this.observationSink,
+      sessionState: this.sessionState,
       operational: this.operational,
       sleepCoordinator: this.sleepCoordinator,
       serviceInfo: () => this.serviceInfo(),

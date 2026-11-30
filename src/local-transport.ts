@@ -49,6 +49,7 @@ function uncertainFailureBody(mutation: boolean, message: string): AbmindErrorBo
 }
 
 export class LocalTransport implements AbmindTransport {
+  readonly localTrust = true;
   private readonly socketPath: string;
   private currentGeneration: ConnectionGeneration | null = null;
   private generationSeq = 0;

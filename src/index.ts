@@ -128,6 +128,11 @@ export { runSleepCycle, SleepInitError, essentialSleepSteps } from "./sleep/orch
 export type { SleepCompletionRequest, SleepRuntime, SleepRunMode, SleepRunOptions, SleepTerminalStatus, SleepStepSummary, SleepRunResult, SleepEvent } from "./sleep/contracts.js";
 export { type Level, parseLevel, DEFAULT_LEVEL } from "./sleep/levels.js";
 export { hasSleepAuditToday } from "./sleep/trigger.js";
+export { serveSleep } from "./sleep-service/serve-sleep.js";
+export type {
+  ServeSleepRequest, ServeSleepPromptResult, ServeSleepRunPrompt,
+  ServeSleepProgress, ServeSleepOptions, ServeSleepHandle,
+} from "./sleep-service/serve-sleep.js";
 
 // Step manifest (for stepped card display) — additive exports from sleep-pipeline
 export { loadSleepSteps } from "./sleep-pipeline.js";
@@ -227,9 +232,14 @@ export type { EmbeddingHealth } from "./embedding-health.js";
 export type {
   ExecutionIdentity,
   HostLifecycleOptions,
+  SleepMarkerRun,
   AmbientContextOption,
   StartSessionInput,
   StartSessionResult,
+  SessionContextBlocks,
+  SessionRefresh,
+  TurnKind,
+  TurnFacts,
   PrepareTurnInput,
   PrepareTurnResult,
   CompleteTurnInput,
@@ -237,13 +247,37 @@ export type {
   ExplicitStoreInput,
   HostDiagnostic,
   SessionPurpose,
+  ToolSummary,
+  ToolSummaryInput,
+  ToolSummaryStatus,
+  ObserveToolInput,
+  ObserveToolResult,
+  EndSessionInput,
+  EndSessionResult,
 } from "./host-integration/types.js";
 
-export { validateIdentity, isValidIdentityField, canAutoWrite, buildProvenance, HostMemoryLifecycle, renderWakeUp } from "./host-integration/index.js";
+export {
+  validateIdentity, isValidIdentityField, canAutoWrite, buildProvenance, HostMemoryLifecycle, renderWakeUp,
+  HostSessionStateStore,
+  HOST_SESSION_IDLE_MS, HOST_SESSION_MAX_SESSIONS, HOST_SESSION_MAX_EXECUTIONS,
+  HOST_SESSION_MAX_SUMMARIES, HOST_SESSION_MAX_SUMMARY_BYTES,
+  MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL, SECRET_FIND_TOOL, SHARED_TOOL_DEFINITIONS,
+  handleMemoryRecallTool, handleMemoryStoreTool, handleSecretFindTool,
+  SecretHandleStore, resolveSealedSecretHandle, secretHandleEnvironmentVariable,
+  SECRET_HANDLE_TTL_MS, SECRET_HANDLE_MAX,
+} from "./host-integration/index.js";
+export type {
+  HostSessionStateOptions,
+  SharedToolDefinition, SharedToolName, SharedToolContext, SharedToolResult,
+  SharedToolErrorCode, SecretHandleRef, SecretHandleOptions, SecretFindSuccess,
+  ResolveSecretHandleResult,
+} from "./host-integration/index.js";
 
 // ── Remote / Signed WSS (#1381) ──────────────────────────────────────────────
 
 export {
+  SignedWssTransport,
+  type SignedWssTransportOptions,
   ABMIND_WSS_PROTOCOL_VERSION, ABMIND_WSS_DOMAIN_HELLO, ABMIND_WSS_DOMAIN_REQUEST,
   WSS_HELLO_CHALLENGE_BYTES, WSS_HELLO_EXPIRY_MS, WSS_PEER_ID_MAX,
   WSS_CONNECTION_ID_MAX, WSS_FRAME_ID_MAX, WSS_MAX_RAW_FRAME_BYTES,

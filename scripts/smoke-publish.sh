@@ -107,7 +107,7 @@ echo "  \u2713 no openclaw discovery metadata in package.json"
 echo "── Runtime smoke ──"
 node -e "
   const m = require('$PKG_ROOT');
-  const needed = ['runSleepCycle', 'MemoryManager', 'parseLevel', 'loadSleepSteps', 'hasSleepAuditToday'];
+  const needed = ['runSleepCycle', 'MemoryManager', 'parseLevel', 'loadSleepSteps', 'hasSleepAuditToday', 'SignedWssTransport', 'serveSleep', 'SHARED_TOOL_DEFINITIONS', 'SecretHandleStore', 'HostSessionStateStore'];
   for (const name of needed) {
     if (typeof m[name] !== 'function' && typeof m[name] !== 'object') {
       console.error('  \u2717 MISSING export:', name);

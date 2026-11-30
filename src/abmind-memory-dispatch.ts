@@ -34,7 +34,7 @@ import type {
 } from "./memory-action-store.js";
 import type { ServiceDispatchDeps } from "./abmind-service.js";
 import { logDebug, logInfo } from "./mem-logger.js";
-import { buildSessionStartContext } from "./session-context.js";
+import { composeSessionContext } from "./session-context.js";
 import { isMemoryTestMode, joinCoreParts } from "./core-composition.js";
 import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "./user-utils.js";
 import { getPersonalState } from "./personal-schema.js";
@@ -255,38 +255,33 @@ export function dispatchAssembleSessionContext(
   manager: MemoryManager,
   input: AbmindMethodMap["private.assembleSessionContext"]["input"],
 ): AbmindMethodMap["private.assembleSessionContext"]["output"] {
-  // #1869 — suppression is enforced here, at the model-bound assembly
-  // boundary, never inside the file readers: readCoreKnowledge (operator
-  // `/facts`) and getSessionBundle stay truthful under the flag.
-  const memoryTest = isMemoryTestMode();
+  // #1869 — suppression is enforced at the model-bound assembly boundary,
+  // never inside the file readers: readCoreKnowledge (operator `/facts`) and
+  // getSessionBundle stay truthful under the flag.
   const includeHistory = input.includeHistory ?? true;
   const modelContextTokens = input.modelContextTokens == null ? undefined : Math.floor(input.modelContextTokens);
-  // Existing skipDailies/skipMessages machinery, driven from the mode rather
-  // than a parallel path; composes with (never overrides) the forced
-  // skipDailies for non-primary users inside buildSessionStartContext.
-  const session = includeHistory && !memoryTest
-    ? buildSessionStartContext(manager, input.userId, modelContextTokens)
-    : includeHistory
-      ? buildSessionStartContext(manager, input.userId, modelContextTokens, { skipDailies: true, skipMessages: true })
-      : { text: null as string | null, stats: { messages: 0, dailies: 0, weeklies: 0, quarterlies: 0, usedBytes: 0, budget: 0 } };
+  const composed = composeSessionContext(manager, input.userId, {
+    ...(modelContextTokens !== undefined ? { modelContextTokens } : {}),
+    ...(input.wakeUpMaxChars !== undefined ? { wakeUpMaxChars: input.wakeUpMaxChars } : {}),
+    includeHistory,
+  });
   if (includeHistory) {
     logInfo("session-context",
-      `modelContextTokens=${modelContextTokens ?? 128000} historyBudgetChars=${session.stats.budget} usedChars=${session.stats.usedBytes} ` +
-      `pairs=${session.stats.messages} dailies=${session.stats.dailies} weeklies=${session.stats.weeklies} quarterlies=${session.stats.quarterlies}` +
-      `${memoryTest ? " memoryTest=on" : ""}`);
+      `modelContextTokens=${modelContextTokens ?? 128000} historyBudgetChars=${composed.stats.budget} usedChars=${composed.stats.usedBytes} ` +
+      `pairs=${composed.stats.messages} dailies=${composed.stats.dailies} weeklies=${composed.stats.weeklies} quarterlies=${composed.stats.quarterlies}` +
+      `${composed.memoryTest ? " memoryTest=on" : ""}`);
   }
-  if (memoryTest) {
+  if (composed.memoryTest) {
     logInfo("session-context", "MEMORY_TEST=ON — assembled context carries no memory-derived content (memoryTools only)");
   }
   // One composition, two projections: legacy fields keep serving older peers
   // while new peers prefer the addressable parts map. Identical content.
-  const parts = manager.getSessionParts();
   return {
-    wakeUp: manager.buildWakeUp(input.userId, input.wakeUpMaxChars, memoryTest ? { suppressFlashback: true } : undefined),
-    recall: memoryTest ? "" : (session.text ?? ""),
-    coreKnowledge: memoryTest ? "" : manager.readCoreKnowledge(),
-    soulBundle: { ...parts },
-    parts: { ...parts },
+    wakeUp: composed.wakeUp,
+    recall: composed.memoryTest ? "" : composed.recall,
+    coreKnowledge: composed.memoryTest ? "" : manager.readCoreKnowledge(),
+    soulBundle: { ...composed.parts },
+    parts: { ...composed.parts },
   };
 }
 

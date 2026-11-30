@@ -7,8 +7,47 @@ import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { getMemoryDb } from "./memory-manager.js";
 import { requirePersonalRoute } from "./personal-readiness.js";
+import { isMemoryTestMode } from "./core-composition.js";
+import type { CoreParts } from "./core-composition.js";
 
 export const SESSION_HISTORY_MIN_PAIRS = 8;
+
+export interface SessionContextComposition {
+  readonly memoryTest: boolean;
+  readonly wakeUp: string;
+  /** Session-start history; empty under MEMORY_TEST. */
+  readonly recall: string;
+  /** Model-bound core parts (MEMORY_TEST suppression already applied). */
+  readonly parts: CoreParts;
+  readonly stats: { messages: number; dailies: number; weeklies: number; quarterlies: number; usedBytes: number; budget: number };
+}
+
+/**
+ * #1968 — the one session-context composition behind
+ * `private.assembleSessionContext` and the lifecycle full-context response.
+ * It reuses the existing history builder and core-part reader; callers only
+ * choose budgets and how to project/owner-gate the result.
+ */
+export function composeSessionContext(
+  memory: MemoryManager,
+  userId: string,
+  opts: { modelContextTokens?: number; wakeUpMaxChars?: number; includeHistory?: boolean } = {},
+): SessionContextComposition {
+  const memoryTest = isMemoryTestMode();
+  const includeHistory = opts.includeHistory ?? true;
+  const session = includeHistory && !memoryTest
+    ? buildSessionStartContext(memory, userId, opts.modelContextTokens)
+    : includeHistory
+      ? buildSessionStartContext(memory, userId, opts.modelContextTokens, { skipDailies: true, skipMessages: true })
+      : { text: null as string | null, stats: { messages: 0, dailies: 0, weeklies: 0, quarterlies: 0, usedBytes: 0, budget: 0 } };
+  return {
+    memoryTest,
+    wakeUp: memory.buildWakeUp(userId, opts.wakeUpMaxChars, memoryTest ? { suppressFlashback: true } : undefined),
+    recall: session.text ?? "",
+    parts: memory.getSessionParts(),
+    stats: session.stats,
+  };
+}
 
 type MsgRow = { role: string; content: string; timestamp: number };
 type Pair = { user: MsgRow; assistant?: MsgRow };
