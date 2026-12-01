@@ -1,0 +1,11 @@
+# abmind memory for the DeepSeek Harness.
+# The principal, and the daemon's --lifecycle-write-owners entry, are operator
+# configuration. Set principalId (and optionally clientProfile or the
+# maintenance model) in the profile's own cordis.patch.yml.
+- insert:
+    - id: abmind-memory
+      name: abmind-dsh
+      config:
+        principalId: !!js process.env.ABMIND_USER_ID
+        maintenanceProvider: !!js process.env.ABMIND_DSH_MAINTENANCE_PROVIDER
+        maintenanceModel: !!js process.env.ABMIND_DSH_MAINTENANCE_MODEL

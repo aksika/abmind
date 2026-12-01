@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 /**
- * abmind install-host — atomic installer for Claude Code + Gemini extensions (#368).
- * Usage: abmind install-host <claude|gemini|codex> [--uninstall]
+ * abmind install-host — atomic installer for host integrations (#368, #1952).
+ * Usage: abmind install-host <claude|gemini|codex|dsh> [--uninstall] [--profile <name>] [--bundle <spec>]
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, unlinkSync, lstatSync, readdirSync, copyFileSync, readlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { abmindHome } from "../src/mem-paths.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Resolve package root (works from dist/cli/ or cli/)
@@ -17,23 +19,34 @@ const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h") || args.length === 0) {
   console.log(`abmind install-host — install abmind into a host AI tool
 
-Usage: abmind install-host <claude|gemini|codex> [--uninstall]
+Usage: abmind install-host <claude|gemini|codex|dsh> [options]
 
 Hosts:
   claude   — Claude Code (hooks + MCP + CLAUDE.md)
   gemini   — Gemini CLI (hooks + MCP + GEMINI.md)
   codex    — Codex CLI (hooks + CODEX.md)
+  dsh      — DeepSeek Harness (abmind memory bundle)
 
 Options:
-  --uninstall   Remove abmind integration from the host`);
+  --uninstall         Remove abmind integration from the host
+  --profile <name>    dsh: the profile to install into (required, e.g. web)
+  --bundle <spec>     dsh: bundle package or path (default: abmind-dsh)`);
   process.exit(0);
 }
 
-const host = args.find(a => !a.startsWith("-"));
-const uninstall = args.includes("--uninstall");
+function argValue(name: string): string | undefined {
+  const index = args.indexOf(name);
+  if (index === -1) return undefined;
+  const value = args[index + 1];
+  return value !== undefined && !value.startsWith("-") ? value : undefined;
+}
 
-if (!host || !["claude", "gemini", "codex"].includes(host)) {
-  console.error(`Error: unknown host "${host}". Use "claude", "gemini", or "codex".`);
+const uninstall = args.includes("--uninstall");
+const optionValues = new Set([argValue("--profile"), argValue("--bundle")].filter((v): v is string => v !== undefined));
+const host = args.find(a => !a.startsWith("-") && !optionValues.has(a));
+
+if (!host || !["claude", "gemini", "codex", "dsh"].includes(host)) {
+  console.error(`Error: unknown host "${host}". Use "claude", "gemini", "codex", or "dsh".`);
   process.exit(1);
 }
 
@@ -41,8 +54,58 @@ if (host === "claude") {
   uninstall ? uninstallClaude() : installClaude();
 } else if (host === "gemini") {
   uninstall ? uninstallGemini() : installGemini();
-} else {
+} else if (host === "codex") {
   uninstall ? uninstallCodex() : installCodex();
+} else {
+  installDsh(uninstall);
+}
+
+// ── DeepSeek Harness ───────────────────────────────────────────────────────
+
+/** `dsh plugin --profile <p> add|remove <bundle>` installs into the profile's own package tree. */
+function installDsh(remove: boolean): void {
+  const profile = argValue("--profile");
+  if (profile === undefined) {
+    console.error(`Error: --profile <name> is required for dsh (the dsh profile to ${remove ? "remove from" : "install into"}, e.g. web).`);
+    process.exit(1);
+  }
+  const bundle = argValue("--bundle") ?? "abmind-dsh";
+  const dshBin = process.env.DSH_BIN ?? "dsh";
+  const result = spawnSync(dshBin, ["plugin", "--profile", profile, remove ? "remove" : "add", bundle], {
+    stdio: "inherit",
+    // A package install, so generous; still bounded.
+    timeout: 600_000,
+  });
+  if (result.error !== undefined) {
+    const code = (result.error as NodeJS.ErrnoException).code;
+    console.error(code === "ENOENT"
+      ? `Error: "${dshBin}" was not found. Install the DeepSeek Harness CLI or set DSH_BIN.`
+      : `Error: dsh plugin failed: ${result.error.message}`);
+    process.exit(1);
+  }
+  if (result.status !== 0) process.exit(result.status ?? 1);
+
+  if (remove) {
+    console.log(`\nRemoved ${bundle} from dsh profile "${profile}".`);
+    return;
+  }
+  const principal = process.env.ABMIND_USER_ID ?? manifestPrincipal() ?? "<principal>";
+  console.log(`\nInstalled ${bundle} into dsh profile "${profile}".`);
+  console.log(`\nThe bundle acts for principal "${principal}": run dsh with ABMIND_USER_ID=${principal},`);
+  console.log(`or set principalId in the profile's cordis.patch.yml.`);
+  console.log(`The daemon must allow this principal's automatic lifecycle writes:`);
+  console.log(`  abmind daemon --lifecycle-write-owners ${principal}`);
+  console.log(`or ABMIND_LIFECYCLE_WRITE_OWNERS=${principal} for the supervised service.`);
+}
+
+function manifestPrincipal(): string | undefined {
+  try {
+    const manifest = JSON.parse(readFileSync(join(abmindHome(), "manifest.json"), "utf-8")) as { encryptionUser?: unknown };
+    return typeof manifest.encryptionUser === "string" ? manifest.encryptionUser : undefined;
+  } catch {
+    // No install yet: the operator supplies the principal.
+    return undefined;
+  }
 }
 
 // ── Claude Code ─────────────────────────────────────────────────────────────
