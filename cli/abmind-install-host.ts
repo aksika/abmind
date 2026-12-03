@@ -93,9 +93,10 @@ function installDsh(remove: boolean): void {
   console.log(`\nInstalled ${bundle} into dsh profile "${profile}".`);
   console.log(`\nThe bundle acts for principal "${principal}": run dsh with ABMIND_USER_ID=${principal},`);
   console.log(`or set principalId in the profile's cordis.patch.yml.`);
-  console.log(`The daemon must allow this principal's automatic lifecycle writes:`);
-  console.log(`  abmind daemon --lifecycle-write-owners ${principal}`);
-  console.log(`or ABMIND_LIFECYCLE_WRITE_OWNERS=${principal} for the supervised service.`);
+  console.log(`The daemon must allow this principal's automatic lifecycle writes.`);
+  console.log(`Add this line to ${join(abmindHome(), "config", ".env.memory")}:`);
+  console.log(`  ABMIND_LIFECYCLE_WRITE_OWNERS=${principal}`);
+  console.log(`then run: abmind restart`);
 }
 
 function manifestPrincipal(): string | undefined {

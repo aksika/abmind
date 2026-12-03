@@ -40,7 +40,9 @@ describe("abmind install-host dsh", () => {
     const result = run(["--profile", "web"]);
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(recorded, "utf8").trim().split("\n")).toEqual(["plugin", "--profile", "web", "add", "abmind-dsh"]);
-    expect(result.stdout).toContain("--lifecycle-write-owners owner-1");
+    expect(result.stdout).toContain("ABMIND_LIFECYCLE_WRITE_OWNERS=owner-1");
+    expect(result.stdout).toContain(".env.memory");
+    expect(result.stdout).toContain("abmind restart");
     expect(result.stdout).toContain("ABMIND_USER_ID=owner-1");
   });
 
