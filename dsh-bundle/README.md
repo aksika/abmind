@@ -9,11 +9,12 @@ daemon. dsh is single-user: the bundle acts for one configured principal.
 ## Install
 
 Requires a running abmind daemon on the same host (or a client profile, see
-below) and dsh `>=0.2.2-rc.5 <0.2.4`. dsh `0.2.3-alpha.3` is the primary
-target; `0.2.2-rc.5` is supported for the desktop app. The bundle creates its
-maintenance session with the `subagent` origin on both host versions; 0.2.2
-has no `side` origin. It remains hidden from the Web UI session tree; the
-bundle uses Host APIs rather than dsh's subagent routing.
+below) and dsh `>=0.2.2-rc.5`. dsh `0.2.3-alpha.3` is the primary target;
+`0.2.2-rc.5` is supported for the desktop app. Newer dsh versions are allowed
+rather than capped; rerun the bundle checks when the host API changes. The
+bundle creates its maintenance session with the `subagent` origin on both host
+versions; 0.2.2 has no `side` origin. It remains hidden from the Web UI session
+tree; the bundle uses Host APIs rather than dsh's subagent routing.
 
 ```bash
 abmind install-host dsh --profile web            # dsh plugin --profile web add abmind-dsh
