@@ -25,6 +25,14 @@ export type {
 } from "./types.js";
 
 export { validateIdentity, isValidIdentityField, canAutoWrite, buildProvenance } from "./identity.js";
+export {
+  buildHostIdentity,
+  hostOperationKey,
+  ContextVersionHolder,
+} from "./adapters.js";
+export type { HostIdentityInput } from "./adapters.js";
+export { AbmindConnection } from "./connection.js";
+export type { ConnectionLogger, ConnectionSnapshot, Connected, HostConnectionConfig } from "./connection.js";
 export { HostMemoryLifecycle } from "./lifecycle.js";
 export { renderWakeUp } from "./render.js";
 export {

@@ -1,14 +1,17 @@
 /**
- * Lazy strict abmind client. The bundle never opens the database and never
- * falls back to an embedded memory; a missing daemon means memory is
- * unavailable for that call and later calls retry.
+ * Shared host connection. One lazy strict abmind client for every in-process
+ * harness bundle; a missing daemon means memory is unavailable for that call
+ * and later calls retry. The host never opens the database and never falls
+ * back to embedded memory.
  */
 
-import { AbmindClient, createLocalClient, loadClientProfiles, SignedWssTransport } from "abmind";
-import type { AbmindCapabilitiesV1 } from "abmind";
-import type { ResolvedConfig } from "./config.js";
+import { AbmindClient } from "../abmind-client.js";
+import type { AbmindCapabilitiesV1 } from "../abmind-protocol.js";
+import { createLocalClient } from "../backend-factory.js";
+import { SignedWssTransport } from "../remote/signed-wss-transport.js";
+import { loadClientProfiles } from "../remote/remote-config.js";
 
-/** The #1968 universal host contract; a daemon missing any of these is unavailable. */
+/** The universal host contract; a daemon missing any of these is unavailable. */
 const REQUIRED_METHODS = [
   "private.lifecycleStartSession",
   "private.lifecyclePrepareTurn",
@@ -24,6 +27,12 @@ const RETRY_COOLDOWN_MS = 2_000;
 
 export interface ConnectionLogger {
   warn(message: string): void;
+}
+
+export interface HostConnectionConfig {
+  readonly principalId: string;
+  readonly clientProfile?: string;
+  readonly rpcTimeoutMs: number;
 }
 
 export interface Connected {
@@ -54,7 +63,7 @@ function contractProblem(capabilities: AbmindCapabilitiesV1): string | null {
 export class AbmindConnection {
   /** A client profile is a SignedWssTransport, which never has local trust. */
   readonly remote: boolean;
-  private readonly config: ResolvedConfig;
+  private readonly config: HostConnectionConfig;
   private readonly connectListeners: (() => void)[] = [];
   private client: AbmindClient | null = null;
   private connected: Connected | null = null;
@@ -62,7 +71,7 @@ export class AbmindConnection {
   private lastError = "";
   private retryAfter = 0;
 
-  constructor(config: ResolvedConfig) {
+  constructor(config: HostConnectionConfig) {
     this.config = config;
     this.remote = config.clientProfile !== undefined && config.clientProfile !== "";
   }
@@ -83,6 +92,12 @@ export class AbmindConnection {
   /** Current memory-test suppression. Unknown or unavailable reads as off. */
   memoryTest(): boolean {
     return this.connected?.memoryTest === true;
+  }
+
+  /** The connected client, or null. Hooks that already saw a successful
+   * connection use this to avoid a second await. */
+  currentClient(): AbmindClient | null {
+    return this.connected?.client ?? null;
   }
 
   /** Run `listener` every time the connection is (re)established. */

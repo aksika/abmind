@@ -15,7 +15,7 @@ import { setSandboxMode } from "@deepseek-ai/dsh-sandbox-policy";
 import { setApprovalPolicy } from "@deepseek-ai/dsh-user-approval";
 import { loadMemoryConfig, serveSleep } from "abmind";
 import type { AbmindClient, ServeSleepHandle, ServeSleepPromptResult, ServeSleepRequest } from "abmind";
-import type { AbmindConnection, ConnectionLogger } from "./connection.js";
+import type { AbmindConnection, ConnectionLogger } from "abmind";
 import type { ResolvedConfig } from "./config.js";
 import type { BundleRuntime } from "./runtime.js";
 import { reportMessage } from "./placement.js";

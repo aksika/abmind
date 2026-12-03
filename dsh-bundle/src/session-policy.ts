@@ -7,6 +7,7 @@
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { Session, UserMessage } from "@deepseek-ai/dsh-session";
 import type { ExecutionIdentity, SessionPurpose } from "abmind";
+import { buildHostIdentity, hostOperationKey } from "abmind";
 import type { Config } from "./config.js";
 import { isBundleMessage } from "./placement.js";
 import { extractTextContent } from "./text.js";
@@ -178,19 +179,18 @@ export function buildIdentity(input: {
 }): ExecutionIdentity {
   // dsh never clears a session in place (forks and IM resets get new ids), so
   // session id plus turn number is a stable execution id and generation stays unset.
-  return {
+  return buildHostIdentity({
+    host: "dsh",
     principalId: input.principalId,
     conversationId: input.sessionId,
     executionId: `dsh:${input.sessionId}:turn:${input.turn}`,
-    purpose: input.purpose,
-    host: "dsh",
     origin: input.origin,
-    automaticWriteOwner: input.principalId,
-  };
+    purpose: input.purpose,
+  });
 }
 
 export function completeTurnKey(sessionId: string, turn: number): string {
-  return `dsh:${sessionId}:turn:${turn}:complete`;
+  return hostOperationKey(`dsh:${sessionId}:turn:${turn}`, "complete");
 }
 
 /** The session's current (or last) turn number, from its durable log. */

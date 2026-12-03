@@ -1,0 +1,65 @@
+/**
+ * Shared memory tools for Pi. Definitions and handlers come from abmind; the
+ * extension only maps their JSON schemas to Pi tool definitions and supplies
+ * the current execution identity. Tool authorization stays host-side.
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { TSchema } from "typebox";
+import type { AbmindClient } from "../src/abmind-client.js";
+import type { ExecutionIdentity } from "../src/host-integration/types.js";
+import type { SecretHandleStore } from "../src/host-integration/shared-tools.js";
+import {
+  SHARED_TOOL_DEFINITIONS,
+  handleMemoryRecallTool,
+  handleMemoryStoreTool,
+  handleSecretFindTool,
+} from "../src/host-integration/shared-tools.js";
+
+export interface SharedToolAccess {
+  client(): AbmindClient | null;
+  identity(): ExecutionIdentity | null;
+  secretStore: SecretHandleStore;
+}
+
+function requireAccess(access: SharedToolAccess): { client: AbmindClient; identity: ExecutionIdentity } {
+  const client = access.client();
+  const identity = access.identity();
+  if (client === null || identity === null) throw new Error("abmind memory is unavailable");
+  return { client, identity };
+}
+
+export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess): void {
+  for (const definition of SHARED_TOOL_DEFINITIONS) {
+    pi.registerTool({
+      name: definition.name,
+      label: definition.name,
+      description: definition.description,
+      // Pi tool schemas are TypeBox schemas; the shared definitions are the
+      // same JSON-schema values, owned by abmind's host contract.
+      parameters: definition.inputSchema as unknown as TSchema,
+      async execute(_toolCallId: string, params: Record<string, unknown>) {
+        const { client, identity } = requireAccess(access);
+        let text: string;
+        switch (definition.name) {
+          case "memory_recall": {
+            const result = await handleMemoryRecallTool(params, { client, identity });
+            text = result.ok ? result.result.text : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "memory_store": {
+            const result = await handleMemoryStoreTool(params, { client, identity });
+            text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "secret_find": {
+            const result = await handleSecretFindTool(params, { client, identity }, access.secretStore);
+            text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
+            break;
+          }
+        }
+        return { content: [{ type: "text" as const, text }], details: {} };
+      },
+    });
+  }
+}

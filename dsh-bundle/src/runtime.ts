@@ -24,7 +24,7 @@ import {
   turnOf,
 } from "./session-policy.js";
 import type { ImLookupLike, SessionPolicy, StepInput } from "./session-policy.js";
-import type { AbmindConnection, ConnectionLogger } from "./connection.js";
+import type { AbmindConnection, ConnectionLogger } from "abmind";
 import {
   placedVersion,
   recallCapacity,

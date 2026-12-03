@@ -8,7 +8,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { CommandInvocation, CommandResult } from "@deepseek-ai/dsh-commands";
 import { handleMemoryRecallTool, handleMemoryStoreTool } from "abmind";
 import type { AbmindClient } from "abmind";
-import type { AbmindConnection, ConnectionLogger } from "./connection.js";
+import type { AbmindConnection, ConnectionLogger } from "abmind";
 import type { ResolvedConfig } from "./config.js";
 import type { BundleRuntime } from "./runtime.js";
 import { isOwnerSession } from "./session-policy.js";

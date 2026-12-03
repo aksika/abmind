@@ -1,0 +1,61 @@
+/**
+ * Public seam for the Pi extension. The embedding host (plain Pi has no seam)
+ * supplies per-session identity and per-turn facts; abmind returns text and
+ * the extension places it. Memory behavior stays behind the lifecycle entry
+ * points.
+ */
+
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { OwnedRecallPacket } from "../src/owned-recall-contract.js";
+import type { SessionPurpose, TurnKind } from "../src/host-integration/types.js";
+import type { ServeSleepPromptResult, ServeSleepRequest } from "../src/sleep-service/serve-sleep.js";
+
+export interface PiHostSessionContext {
+  /** The single abmind principal this session acts for. */
+  readonly principalId: string;
+  /** Stable conversation id; defaults to Pi's session id. */
+  readonly conversationId?: string;
+  /** Session generation; bumped by the host on reset/switch. Defaults to 0. */
+  readonly generation?: number;
+  /** Storage purpose. Defaults to work, as the hook matrix specifies. */
+  readonly purpose?: SessionPurpose;
+  /** Turn origin. Defaults to main. */
+  readonly origin?: string;
+  /** Whether this session loads memory hooks and tools. Defaults to true. */
+  readonly memory?: boolean;
+  /** Whether this session may hold the sleep lease. Defaults to true. */
+  readonly serveSleep?: boolean;
+  /** Transform the abmind persona before the host places it. */
+  readonly personaTransform?: (text: string) => string;
+}
+
+export interface PiHostTurnContext {
+  /** Genuine user turn, scheduled announcement, or synthetic relay. */
+  readonly kind: TurnKind;
+  /** Raw inbound text to capture, before any host-added context. */
+  readonly prompt: string;
+  /** Receives the recall packet for answer-evidence tracking. */
+  readonly recallObserver?: (packet: OwnedRecallPacket) => void;
+}
+
+export interface PiHostContextProvider {
+  session(ctx: ExtensionContext): PiHostSessionContext;
+  turn?(ctx: ExtensionContext, event: { messageType: "user" | "custom"; prompt?: string }): PiHostTurnContext;
+}
+
+/** The host's model runner for one sleep completion. */
+export type PiSleepRunner = (request: ServeSleepRequest) => Promise<ServeSleepPromptResult>;
+
+export interface AbmindPiOptions {
+  readonly host?: PiHostContextProvider;
+  /** Default when the host provider does not set one. */
+  readonly principalId?: string;
+  readonly clientProfile?: string;
+  readonly rpcTimeoutMs?: number;
+  readonly sessionContextMaxChars?: number;
+  /** Host-supplied model runner; without it this session does not serve sleep. */
+  readonly sleepRunner?: PiSleepRunner;
+  /** An already-connected client owned by the embedding host. When absent the
+   * extension opens and closes its own lazy local client. */
+  readonly client?: import("../src/abmind-client.js").AbmindClient;
+}

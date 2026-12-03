@@ -14,6 +14,7 @@ here is covered by abmind's version-compatibility promise; changes are semver-si
 |---------|---------|
 | `.` (`src/index.ts`) | Primary API — everything below |
 | `./deploy-lib` | Release-lifecycle helpers (abtars vendors its own copy; see #1231 — orthogonal) |
+| `./pi-extension` | Pi coding-agent extension factory (plain Pi and abtars) |
 | `./package.json` | Version introspection (used by abtars boot version check) |
 
 ## Retired entry points
@@ -79,6 +80,9 @@ or semantic policy objects are accepted.
 - `renderWakeUp` — neutral bounded-text session renderer. Host-side recall rendering, score/age floors, numeric-ref selection, and local clipping are retired.
 - Shared tools (#1968): `MEMORY_RECALL_TOOL`, `MEMORY_STORE_TOOL`, `SECRET_FIND_TOOL`, `SHARED_TOOL_DEFINITIONS`, `handleMemoryRecallTool`, `handleMemoryStoreTool`, `handleSecretFindTool`. `memory_store` has no quota and gates class 3 to the main origin; `secret_find` is main-origin and local-transport only and returns opaque execution-scoped handles. `SecretHandleStore`, `resolveSealedSecretHandle`, and `secretHandleEnvironmentVariable` let a harness inject plaintext only into a shell child's environment.
 - `serveSleep` — owner-side standing-lease runner extracted from abtars' sleep capability. The harness supplies only `runPrompt`; abmind decides when sleep runs. It requires a local transport and throws for a signed remote one: sleep steps append to the daily file on the daemon's host, and a remote holder would keep the lease from a harness that can.
+- `AbmindConnection` — shared lazy host connection (local socket or named signed-WSS profile), RPC timeout, universal-contract check, reconnect cooldown, and connect listeners. `ConnectionLogger`, `ConnectionSnapshot`, `Connected`, `HostConnectionConfig` are its public types.
+- `buildHostIdentity`, `hostOperationKey`, `ContextVersionHolder` — shared host-adapter helpers for execution identity, idempotency keys, and the owner-file version a long-running host passes back as `contextVersion`.
+- `createAbmindPiExtension` (`abmind/pi-extension`) — Pi extension factory. Hooks map Pi `session_start`, `before_agent_start`, `tool_result`/`turn_end`, `agent_settled`, `session_before_compact`, `session_compact`, and `session_shutdown` onto the lifecycle entry points; shared tools are registered natively; class-3 literals are scrubbed from later provider context. `PiHostContextProvider` supplies the per-session identity and per-turn facts; plain Pi omits it and gets work purpose, main origin, genuine user turns. `PiSleepRunner` lets a long-running host supply its model for `serveSleep`.
 - Consumers import host-integration types directly from `"abmind"`.
 - Host adapters (Hermes) are not included — see `docs/integration-guide.md` for the integration pattern.
 

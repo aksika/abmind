@@ -4,9 +4,8 @@
  */
 
 import type { Context } from "@deepseek-ai/cordis";
-import { SecretHandleStore } from "abmind";
+import { AbmindConnection, SecretHandleStore } from "abmind";
 import { Config, resolveConfig } from "./config.js";
-import { AbmindConnection } from "./connection.js";
 import { BundleRuntime } from "./runtime.js";
 import type { ImLookupLike } from "./session-policy.js";
 import { createMemoryTools, scrubListener, SecretScrubber } from "./tools.js";

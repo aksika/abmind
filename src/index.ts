@@ -258,6 +258,7 @@ export type {
 
 export {
   validateIdentity, isValidIdentityField, canAutoWrite, buildProvenance, HostMemoryLifecycle, renderWakeUp,
+  buildHostIdentity, hostOperationKey, ContextVersionHolder, AbmindConnection,
   HostSessionStateStore,
   HOST_SESSION_IDLE_MS, HOST_SESSION_MAX_SESSIONS, HOST_SESSION_MAX_EXECUTIONS,
   HOST_SESSION_MAX_SUMMARIES, HOST_SESSION_MAX_SUMMARY_BYTES,
@@ -268,10 +269,22 @@ export {
 } from "./host-integration/index.js";
 export type {
   HostSessionStateOptions,
+  HostIdentityInput, ConnectionLogger, ConnectionSnapshot, Connected, HostConnectionConfig,
   SharedToolDefinition, SharedToolName, SharedToolContext, SharedToolResult,
   SharedToolErrorCode, SecretHandleRef, SecretHandleOptions, SecretFindSuccess,
   ResolveSecretHandleResult,
 } from "./host-integration/index.js";
+
+// ── Pi extension (#1975) ─────────────────────────────────────────────────────
+
+export { createAbmindPiExtension } from "../pi-extension/index.js";
+export type {
+  AbmindPiOptions,
+  PiHostContextProvider,
+  PiHostSessionContext,
+  PiHostTurnContext,
+  PiSleepRunner,
+} from "../pi-extension/types.js";
 
 // ── Remote / Signed WSS (#1381) ──────────────────────────────────────────────
 

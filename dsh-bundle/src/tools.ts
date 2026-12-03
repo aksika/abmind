@@ -23,7 +23,7 @@ import {
   resolveSealedSecretHandle,
 } from "abmind";
 import type { AbmindClient, SecretHandleStore, SharedToolResult } from "abmind";
-import type { AbmindConnection, ConnectionLogger } from "./connection.js";
+import type { AbmindConnection, ConnectionLogger } from "abmind";
 import type { BundleRuntime } from "./runtime.js";
 
 const SECRET_ENV_NAME = /^ABMIND_SECRET_[A-Z0-9_]+$/;

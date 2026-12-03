@@ -4,6 +4,6 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src/**/*.ts", "cli/**/*.ts", "tests/**/*.ts"],
+  "include": ["src/**/*.ts", "cli/**/*.ts", "pi-extension/**/*.ts", "tests/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }
