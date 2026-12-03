@@ -6,10 +6,10 @@
 
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { Session, UserMessage } from "@deepseek-ai/dsh-session";
-import { extractTextContent } from "@deepseek-ai/dsh-llm/message";
 import type { ExecutionIdentity, SessionPurpose } from "abmind";
 import type { Config } from "./config.js";
 import { isBundleMessage } from "./placement.js";
+import { extractTextContent } from "./text.js";
 
 export type SessionClass = "owner" | "im-direct" | "im-shared" | "subagent" | "maintenance";
 

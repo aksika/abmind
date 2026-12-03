@@ -7,7 +7,6 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 import type { Session, SessionEvent, UserMessage } from "@deepseek-ai/dsh-session";
-import { extractTextContent } from "@deepseek-ai/dsh-llm/message";
 import type {} from "@deepseek-ai/dsh-compaction";
 import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-session-projection";
@@ -37,6 +36,7 @@ import { memoryProjectionDefinition } from "./projection.js";
 import type { MemoryProjectionState } from "./projection.js";
 import { registerMemorySkill } from "./skill.js";
 import type { ResolvedConfig } from "./config.js";
+import { extractTextContent } from "./text.js";
 
 /** dsh's default automatic-compaction threshold (compaction-basic thresholdRatio). */
 const COMPACTION_PRESSURE_RATIO = 0.8;

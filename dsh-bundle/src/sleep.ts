@@ -10,7 +10,6 @@ import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { extractTextContent } from "@deepseek-ai/dsh-llm/message";
 import { SessionId } from "@deepseek-ai/dsh-session";
 import { setSandboxMode } from "@deepseek-ai/dsh-sandbox-policy";
 import { setApprovalPolicy } from "@deepseek-ai/dsh-user-approval";
@@ -20,6 +19,7 @@ import type { AbmindConnection, ConnectionLogger } from "./connection.js";
 import type { ResolvedConfig } from "./config.js";
 import type { BundleRuntime } from "./runtime.js";
 import { reportMessage } from "./placement.js";
+import { extractTextContent } from "./text.js";
 
 const MAINTENANCE_SOURCE = "abmind-maintenance";
 /** Proposal-only steps may read memory and nothing else (#1859). */
@@ -217,8 +217,11 @@ export class SleepProvider {
     this.deps.runtime.markMaintenance(sessionId);
     const handle = await this.deps.ctx.agents.create({
       sessionId,
-      // `side` keeps it out of the Web UI session tree without subagent ownership rules.
-      meta: { cwd: daily, origin: "side" },
+      // dsh 0.2.2 has no `side` origin. A subagent-origin session is hidden
+      // from the Web UI session tree on both 0.2.2 and 0.2.3; the maintenance
+      // session never uses dsh's subagent API routing, so that distinction is
+      // inert here.
+      meta: { cwd: daily, origin: "subagent" },
       agentOptions: { provider, model },
     });
     // Unattended: writes only inside the daily folder (its working directory)

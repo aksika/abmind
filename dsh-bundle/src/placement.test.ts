@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractTextContent } from "@deepseek-ai/dsh-llm/message";
 import type { SessionEvent } from "@deepseek-ai/dsh-session";
+import { extractTextContent } from "./text.js";
 import type { SessionContextBlocks } from "abmind";
 import { memoryProjectionDefinition } from "./projection.js";
 import type { MemoryProjectionState } from "./projection.js";
