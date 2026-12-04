@@ -89,6 +89,22 @@ function build(): void {
   expect(outcome.ok).toBe(true);
 }
 
+/**
+ * A corpus where "who are you?" is a real lexical search rather than a
+ * deterministic skip: the exact phrase has no match, but the OR fallback
+ * admits documents that share the common words.
+ */
+function seedFunctionWordCorpus(): void {
+  for (const content of [
+    "the operator asked who fixed the relay",
+    "these are the notes you requested",
+    "who knows whether they are ready",
+    "the harbor ferry departs at nine",
+    "the release decision is recorded",
+    "garden planning notes for spring",
+  ]) seedDurable(content);
+}
+
 const fakeEmbed = (vector: Float32Array) => async (_text: string): Promise<Float32Array | null> => vector;
 const unitVector = (dim: number, at: number): Float32Array => {
   const v = new Float32Array(dim);
@@ -277,16 +293,9 @@ describe("profiles and skip", () => {
   });
 
   it("skips selected content-free English prompts in automatic fast recall", async () => {
-    // These documents make "who are you?" a real lexical search: the corpus
-    // rule does not skip it, and the OR fallback would return incidental hits.
-    for (const content of [
-      "the operator asked who fixed the relay",
-      "these are the notes you requested",
-      "who knows whether they are ready",
-      "the harbor ferry departs at nine",
-      "the release decision is recorded",
-      "garden planning notes for spring",
-    ]) seedDurable(content);
+    // This corpus makes "who are you?" a real lexical search: the corpus rule
+    // does not skip it, and the OR fallback would return incidental hits.
+    seedFunctionWordCorpus();
     build();
     for (const rawTurn of ["who are you?", "  WHO   are you?!  ", "how are you?", "Hello!"]) {
       const packet = await ownedRecall(mm, fastRequest({ rawTurn, intent: "automatic" }));
@@ -297,14 +306,7 @@ describe("profiles and skip", () => {
   });
 
   it("searches the same turn outside the automatic fast exception", async () => {
-    for (const content of [
-      "the operator asked who fixed the relay",
-      "these are the notes you requested",
-      "who knows whether they are ready",
-      "the harbor ferry departs at nine",
-      "the release decision is recorded",
-      "garden planning notes for spring",
-    ]) seedDurable(content);
+    seedFunctionWordCorpus();
     build();
     const explicit = await ownedRecall(mm, fastRequest({ rawTurn: "who are you?", intent: "explicit" }));
     expect(explicit.status).not.toBe("skipped");
@@ -334,16 +336,11 @@ describe("profiles and skip", () => {
   });
 
   it("still retrieves a rare content term", async () => {
-    for (const content of [
-      "the operator asked who fixed the relay",
-      "these are the notes you requested",
-      "who knows whether they are ready",
-      "the harbor ferry departs at nine",
-      "the release decision is recorded",
-    ]) seedDurable(content);
-    const { durableId } = seedDurable("Pizsi is Petra's wire-haired dachshund");
+    seedFunctionWordCorpus();
+    // Synthetic rare token; the live incident name stays out of public source.
+    const { durableId } = seedDurable("Zorblax is the wire-haired dachshund");
     build();
-    const packet = await ownedRecall(mm, fastRequest({ rawTurn: "Who is Pizsi?", intent: "automatic" }));
+    const packet = await ownedRecall(mm, fastRequest({ rawTurn: "Who is Zorblax?", intent: "automatic" }));
     expect(packet.status).not.toBe("skipped");
     expect(packet.items.some((item) => item.ref.kind === "db" && item.ref.recordId === durableId)).toBe(true);
   });
