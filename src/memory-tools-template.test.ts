@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { STORE_FLAGS } from "../cli/abmind-store.js";
 
 const TEMPLATE_PATH = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -25,6 +26,13 @@ describe("shipped memory-tools guidance (#1977)", () => {
     if (storeLine === undefined) throw new Error("memory-tools.md has no CLI store example");
     for (const flag of ["--translated", "--original", "--memory-type", "--emotion-score", "--user-id"]) {
       expect(storeLine).toContain(flag);
+    }
+    // Every flag in the shipped example must still be part of the store CLI.
+    const knownFlags = new Set(STORE_FLAGS.flatMap((flag) => [`--${flag.name}`, ...(flag.aliases ?? [])]));
+    for (const match of storeLine.matchAll(/--[a-z-]+/g)) {
+      const flag = match[0];
+      if (flag === undefined) throw new Error("empty store flag match");
+      expect(knownFlags.has(flag), flag).toBe(true);
     }
     expect(template).not.toMatch(/`--emotion-tags` \(REQUIRED/);
     expect(template).not.toContain("abmind edit");
