@@ -64,8 +64,8 @@ describe("labelTopicExchanges", () => {
     "profile beta": [0, 1],
     "alpha one": [1, 0],
     "alpha paraphrase": [1, 0],
-    filler: [0, 0],
-    close: [0.8, 0.75],
+    filler: [-1, -1],
+    close: [0.75, 0.8],
     switch: [0.2, 1],
   };
 
@@ -181,6 +181,16 @@ describe("labelTopicExchanges", () => {
       enabled: true,
       provider: missingExchange,
     })).rejects.toThrow("missing");
+  });
+
+  it("fails the pass on zero vectors", async () => {
+    const { provider } = fakeProvider({ ...vectors, "alpha one": [0, 0] });
+    await expect(labelTopicExchanges({
+      exchanges: [exchange(1, 0, "alpha one")],
+      profiles: PROFILES,
+      enabled: true,
+      provider,
+    })).rejects.toThrow("zero vector");
   });
 
   it("aborts before requesting when the labeling deadline has expired", async () => {

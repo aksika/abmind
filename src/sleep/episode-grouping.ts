@@ -165,10 +165,40 @@ export async function groupSteppedEpisodes(input: EpisodeGroupingInput): Promise
   // One bounded read covers embedding text and evidence excerpts for this run.
   const sourceIds = selected.flatMap(e => [e.userMessageId, ...e.responseIds]);
   const contents = loadContents(db, principal, sourceIds);
-  const byUser = new Map(selected.map(e => [e.userMessageId, e] as const));
+  const rejectGroup = (groupSources: number[], reason: string): void => {
+    result.rejected++;
+    writeReceipts(memoryDir, [{
+      runId,
+      step: "settlement",
+      principal,
+      opId: groupOpId(runId, groupSources),
+      op: "group",
+      disposition: "rejected",
+      reason,
+      evidence: groupSources.join(","),
+      at: now(),
+    }]);
+  };
+  // Keep the #1942 selection cap, then isolate bad evidence before topic
+  // grouping so a poison turn cannot absorb its healthy neighbors.
+  const prepared = new Map<number, EpisodeInput["evidenceExcerpts"]>();
+  const eligible = selected.filter(exchange => {
+    const exchangeSources = [exchange.userMessageId, ...exchange.responseIds];
+    const evidence: EpisodeInput["evidenceExcerpts"] = [];
+    for (const id of exchangeSources) {
+      const excerpt = contents.get(id)?.slice(0, MAX_EXCERPT_CHARS);
+      if (!excerpt?.trim()) {
+        rejectGroup(exchangeSources, `source message ${id} has no preservable text`);
+        return false;
+      }
+      evidence.push({ messageId: id, excerpt, classification: 1 });
+    }
+    prepared.set(exchange.userMessageId, evidence);
+    return true;
+  });
   const profiles = builtinTopicProfileSource().snapshot();
   const labels = await labelTopicExchanges({
-    exchanges: selected.map(e => ({
+    exchanges: eligible.map(e => ({
       userMessageId: e.userMessageId,
       userTs: e.userTs,
       sessionId: e.sessionId,
@@ -182,50 +212,25 @@ export async function groupSteppedEpisodes(input: EpisodeGroupingInput): Promise
     deadlineAt: input.deadlineAt,
   });
   if (input.signal?.aborted) throw new Error("episode grouping aborted before writes");
+  if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) {
+    throw new Error("topic labeling deadline exceeded before writes");
+  }
   const descriptors = selected.map(e => ({
     userMessageId: e.userMessageId,
     userTs: e.userTs,
     sessionId: e.sessionId,
     topic: labels.get(e.userMessageId) ?? GENERAL_TOPIC,
+    excluded: !prepared.has(e.userMessageId),
   }));
 
   let groupedExchanges = 0;
   for (const group of groupExchangesByTopic(descriptors)) {
-    const members = group.sourceMessageIds
-      .map(id => byUser.get(id))
-      .filter((e): e is PersonalExchange => e !== undefined);
-    const groupSources = members.flatMap(e => [e.userMessageId, ...e.responseIds]);
-    const reject = (reason: string): void => {
-      result.rejected++;
-      writeReceipts(memoryDir, [{
-        runId,
-        step: "settlement",
-        principal,
-        opId: groupOpId(runId, groupSources),
-        op: "group",
-        disposition: "rejected",
-        reason,
-        evidence: groupSources.join(","),
-        at: now(),
-      }]);
-    };
-    // Every source turn needs preserved text: an excerpt-less source can
-    // never satisfy retention's evidence check, so creating the episode
-    // would only make the exchange unprunable forever (A5 poison group).
-    const evidence: EpisodeInput["evidenceExcerpts"] = [];
-    let missingText: number | null = null;
-    for (const id of groupSources) {
-      const content = contents.get(id);
-      if (content === undefined || content.trim() === "") {
-        missingText = id;
-        break;
-      }
-      evidence.push({ messageId: id, excerpt: content.slice(0, MAX_EXCERPT_CHARS), classification: 1 });
-    }
-    if (missingText !== null) {
-      reject(`source message ${missingText} has no preservable text`);
-      continue;
-    }
+    const evidence = group.sourceMessageIds.flatMap(id => {
+      const excerpts = prepared.get(id);
+      if (!excerpts) throw new Error(`episode lost prepared evidence for message ${id}`);
+      return excerpts;
+    });
+    const groupSources = evidence.map(entry => entry.messageId);
     let endTs = group.startTs;
     for (const id of groupSources) endTs = Math.max(endTs, tsById.get(id) ?? group.startTs);
     try {
@@ -242,10 +247,10 @@ export async function groupSteppedEpisodes(input: EpisodeGroupingInput): Promise
       });
       if (created.replayed) result.replayed++;
       else result.created++;
-      groupedExchanges += members.length;
+      groupedExchanges += group.sourceMessageIds.length;
     } catch (err) {
       if (isDatabaseError(err)) throw err;
-      reject(err instanceof Error ? err.message : String(err));
+      rejectGroup(groupSources, err instanceof Error ? err.message : String(err));
     }
   }
   result.waiting = Math.max(0, exchanges.length - groupedExchanges);

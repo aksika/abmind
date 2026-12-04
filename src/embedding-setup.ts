@@ -14,6 +14,21 @@ const EMBEDDING_CONFIG_KEYS = [
   "EMBEDDING_API_KEY",
 ] as const;
 
+/** Wait for the default Ollama model to finish downloading before enabling it. */
+export async function pullDefaultEmbeddingModel(): Promise<void> {
+  const response = await fetch("http://localhost:11434/api/pull", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "nomic-embed-text", stream: false }),
+    signal: AbortSignal.timeout(5 * 60_000),
+  });
+  if (!response.ok) throw new Error(`Ollama model pull failed (HTTP ${response.status})`);
+  const result: unknown = await response.json();
+  if (typeof result !== "object" || result === null || !("status" in result) || result.status !== "success") {
+    throw new Error("Ollama model pull did not report success");
+  }
+}
+
 function activeSetting(content: string, key: string): RegExpMatchArray | null {
   return content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, "m"));
 }

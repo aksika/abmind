@@ -206,13 +206,19 @@ export function decayEpisodeProminence(db: Database.Database, userId: string, ep
  * not caps: long discussions split only at coherent topic boundaries.
  */
 export function groupExchangesByTopic(
-  exchanges: Array<{ userMessageId: number; userTs: number; sessionId: string; topic?: string }>,
+  exchanges: Array<{ userMessageId: number; userTs: number; sessionId: string; topic?: string; excluded?: boolean }>,
   opts?: { gapMs?: number },
 ): Array<{ topic: string; startTs: number; endTs: number; sessionIds: string[]; sourceMessageIds: number[] }> {
   const gapMs = opts?.gapMs ?? 60 * 60 * 1000;
   const groups: Array<{ topic: string; startTs: number; endTs: number; sessionIds: string[]; sourceMessageIds: number[] }> = [];
   let current: { topic: string; startTs: number; endTs: number; sessionIds: string[]; sourceMessageIds: number[] } | null = null;
   for (const ex of exchanges) {
+    // A rejected exchange still separates its neighbors in the chronology.
+    if (ex.excluded) {
+      if (current) groups.push(current);
+      current = null;
+      continue;
+    }
     const topic = (ex.topic ?? "general").trim() || "general";
     if (
       !current ||

@@ -156,21 +156,23 @@ function assertVectors(
   what: string,
   signal: AbortSignal | undefined,
   deadlineAt: number | undefined,
+  expectedDimensions?: number,
 ): Float32Array[] {
   assertDeadline(signal, deadlineAt);
   if (vectors.length !== expected) {
     throw new Error(`${what} embeddings are incomplete (${vectors.length}/${expected})`);
   }
-  let dimensions: number | null = null;
+  let dimensions = expectedDimensions;
   const checked: Float32Array[] = [];
   for (let i = 0; i < vectors.length; i++) {
     const vector = vectors[i];
     if (!vector || vector.length === 0) throw new Error(`${what} embedding ${i} is missing`);
-    if (dimensions === null) dimensions = vector.length;
+    if (dimensions === undefined) dimensions = vector.length;
     else if (vector.length !== dimensions) throw new Error(`${what} embeddings have inconsistent dimensions`);
     for (let j = 0; j < vector.length; j++) {
       if (!Number.isFinite(vector[j])) throw new Error(`${what} embedding ${i} contains a non-finite value`);
     }
+    if (!vector.some(value => value !== 0)) throw new Error(`${what} embedding ${i} is a zero vector`);
     checked.push(vector);
   }
   return checked;
@@ -251,7 +253,9 @@ export async function labelTopicExchanges(request: TopicLabelingRequest): Promis
       if (signal?.aborted) throw err;
       throw new Error(`topic exchange embedding failed: ${boundedMessage(err)}`);
     }
-    const vectors = assertVectors(rawExchanges, unique.length, "topic exchange", signal, deadlineAt);
+    const vectors = assertVectors(
+      rawExchanges, unique.length, "topic exchange", signal, deadlineAt, profileSnapshot?.[0]?.vector.length,
+    );
     for (let i = 0; i < unique.length; i++) exchangeVectors.set(unique[i]!, vectors[i]!);
   }
 

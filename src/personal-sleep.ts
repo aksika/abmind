@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { getAbmindEnv } from "./env-schema.js";
 import type { IEmbeddingProvider } from "./embedding-provider.js";
 import { groupExchangesByTopic } from "./personal-episodes.js";
+import type { EpisodeInput } from "./personal-episodes.js";
 import { findClaimConflicts } from "./personal-beliefs.js";
 import type { PrivateMemoryMutationStore } from "./private-memory-mutation-store.js";
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
@@ -76,9 +77,27 @@ export function groupSleepExchanges(
   opts?: { onReject?: (sourceIds: number[], reason: string) => void },
 ): Array<{ episodeId: number; replayed: boolean }> {
   if (!isPersonalReady(db)) throw new Error("personal learning refused: dataset not ready");
-  const groups = groupExchangesByTopic(
-    exchanges.map((e) => ({ userMessageId: e.userMessageId, userTs: e.userTs, sessionId: e.sessionId, topic: e.topic })),
-  );
+  const prepared = new Map<number, { sourceIds: number[]; evidence: EpisodeInput["evidenceExcerpts"] }>();
+  const descriptors = exchanges.map(exchange => {
+    const sourceIds = [exchange.userMessageId, ...exchange.responseMessageIds];
+    const evidence: EpisodeInput["evidenceExcerpts"] = [];
+    for (const mid of sourceIds) {
+      const source = excerptFor(db, owner, mid);
+      if (source.kind === "error") {
+        throw new Error(`episode evidence read failed for message ${mid}: ${source.message}`);
+      }
+      if (source.kind === "missing" || !source.excerpt.trim()) {
+        opts?.onReject?.(sourceIds, `source message ${mid} has no preservable text`);
+        return { ...exchange, excluded: true };
+      }
+      evidence.push({ messageId: mid, excerpt: source.excerpt, classification: source.classification });
+    }
+    prepared.set(exchange.userMessageId, { sourceIds, evidence });
+    return exchange;
+  });
+  // Reject invalid exchanges before merging topics so a blank turn that
+  // inherits its neighbor's topic cannot discard valid episode evidence.
+  const groups = groupExchangesByTopic(descriptors);
   const results: Array<{ episodeId: number; replayed: boolean }> = [];
   // Link returns to the same topic: track last episode per topic.
   const lastByTopic = new Map<string, number>();
@@ -90,36 +109,13 @@ export function groupSleepExchanges(
     for (const e of existing) lastByTopic.set(e.topic, e.id);
   } catch { /* ignore */ }
   for (const g of groups) {
-    const sourceIds: number[] = [];
-    for (const mid of g.sourceMessageIds) {
-      const desc = exchanges.find((e) => e.userMessageId === mid);
-      if (desc) sourceIds.push(desc.userMessageId, ...desc.responseMessageIds);
-      else sourceIds.push(mid);
-    }
-    const evidence: Array<{ messageId: number; excerpt: string; classification: number }> = [];
-    let missingText: number | null = null;
-    for (const mid of sourceIds) {
-      const source = excerptFor(db, owner, mid);
-      if (source.kind === "error") {
-        throw new Error(`episode evidence read failed for message ${mid}: ${source.message}`);
-      }
-      if (source.kind === "missing" || !source.excerpt.trim()) {
-        missingText = mid;
-        break;
-      }
-      evidence.push({ messageId: mid, excerpt: source.excerpt, classification: source.classification });
-    }
-    if (missingText !== null || evidence.length === 0) {
-      opts?.onReject?.(
-        sourceIds,
-        missingText === null
-          ? "group has no preservable evidence"
-          : `source message ${missingText} has no preservable text`,
-      );
-      continue;
-    }
-    // Session ids for the group.
-    const sessionIds = [...new Set(exchanges.filter((e) => g.sourceMessageIds.includes(e.userMessageId)).map((e) => e.sessionId))];
+    const members = g.sourceMessageIds.map(id => {
+      const member = prepared.get(id);
+      if (!member) throw new Error(`episode lost prepared evidence for message ${id}`);
+      return member;
+    });
+    const sourceIds = members.flatMap(member => member.sourceIds);
+    const evidence = members.flatMap(member => member.evidence);
     const prev = lastByTopic.get(g.topic) ?? null;
     const endTs = (db.prepare(`SELECT MAX(timestamp) AS ts FROM messages WHERE user_id = ? AND id IN (${sourceIds.map(() => "?").join(",")})`).get(owner, ...sourceIds) as { ts: number }).ts;
     const created = store.createPersonalEpisode({
@@ -127,7 +123,7 @@ export function groupSleepExchanges(
       topic: g.topic,
       startTs: g.startTs,
       endTs: Math.max(g.endTs, endTs),
-      sessionIds,
+      sessionIds: g.sessionIds,
       sourceMessageIds: sourceIds,
       evidenceExcerpts: evidence,
       prevEpisodeId: prev,
@@ -332,6 +328,7 @@ export async function settleSleepProposals(
     return { episodes: [], promoted: 0, declined: 1 };
   }
   const profiles = builtinTopicProfileSource().snapshot();
+  const deadlineAt = opts.labelingDeadlineAt ?? Date.now() + TOPIC_LABELING_DEADLINE_MS;
   const labels = await labelTopicExchanges({
     exchanges: unbound.map((exchange) => ({
       userMessageId: exchange.userMessageId,
@@ -344,8 +341,10 @@ export async function settleSleepProposals(
     provider: opts.embeddingProvider ?? null,
     seedTopic: (sessionId, atTs) => latestEpisodeTopicForSession(db, opts.owner, sessionId, atTs, profiles),
     signal: opts.signal,
-    deadlineAt: opts.labelingDeadlineAt ?? Date.now() + TOPIC_LABELING_DEADLINE_MS,
+    deadlineAt,
   });
+  opts.signal?.throwIfAborted();
+  if (Date.now() >= deadlineAt) throw new Error("topic labeling deadline exceeded before writes");
   const descriptors: SleepExchangeDescriptor[] = unbound.map((exchange) => ({
     userMessageId: exchange.userMessageId,
     userTs: exchange.userTs,

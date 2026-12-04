@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyManifest, packagePaths, readManifest, writeManifest } from '../src/deploy-lib/index.js';
 import { writeSoulPersonalized } from '../src/soul-seeder.js';
-import { applyEmbeddingDisabledIfUnconfigured, applyEmbeddingEnabledSetting } from '../src/embedding-setup.js';
+import { checkEmbeddingHealth } from '../src/embedding-health.js';
+import { applyEmbeddingDisabledIfUnconfigured, applyEmbeddingEnabledSetting, pullDefaultEmbeddingModel } from '../src/embedding-setup.js';
 import { parseInstallFlags } from './abmind-install-args.js';
 
 async function exists(p: string): Promise<boolean> {
@@ -201,27 +202,23 @@ async function run(): Promise<number> {
       const next = update(content);
       if (next !== content) writeFileSync(envMemory, next);
     };
-    const recordEmbeddingDisabled = (): void => {
-      updateEmbeddingSetting((content) => applyEmbeddingDisabledIfUnconfigured(content));
-    };
+    let modelAvailable = false;
     try {
-      const res = await fetch('http://localhost:11434/api/tags');
-      if (res.ok) {
-        const data = await res.json() as { models?: Array<{ name: string }> };
-        const hasNomic = data.models?.some(m => m.name.includes('nomic-embed-text'));
-        if (!hasNomic) {
-          process.stdout.write(`→ Pulling nomic-embed-text for embeddings...\n`);
-          await fetch('http://localhost:11434/api/pull', { method: 'POST', body: JSON.stringify({ name: 'nomic-embed-text' }) });
-        }
-        process.stdout.write(`✓ embedding model available\n`);
-        updateEmbeddingSetting((content) => applyEmbeddingEnabledSetting(content, true));
-      } else {
-        process.stdout.write(`⚠ ollama not reachable — embeddings disabled (FTS+trigram still work)\n`);
-        recordEmbeddingDisabled();
+      const health = await checkEmbeddingHealth();
+      if (!health.reachable) throw new Error(health.error ?? 'Ollama is unreachable');
+      if (!health.modelPulled) {
+        process.stdout.write(`→ Pulling nomic-embed-text for embeddings...\n`);
+        await pullDefaultEmbeddingModel();
       }
-    } catch {
-      process.stdout.write(`⚠ ollama not running — embeddings disabled (FTS+trigram still work)\n`);
-      recordEmbeddingDisabled();
+      modelAvailable = true;
+    } catch (err) {
+      process.stdout.write(`Warning: Ollama embedding setup skipped (${err instanceof Error ? err.message : String(err)})\n`);
+    }
+    if (modelAvailable) {
+      updateEmbeddingSetting((content) => applyEmbeddingEnabledSetting(content, true));
+      process.stdout.write(`✓ embedding model available\n`);
+    } else {
+      updateEmbeddingSetting(applyEmbeddingDisabledIfUnconfigured);
     }
 
     // Step 3: Encryption passphrase

@@ -53,8 +53,8 @@ function vectorFor(text: string): number[] {
   // Close competing coding/work profiles: a challenger below the switch margin.
   if (/project budget for the code review/i.test(text)) {
     const vector = new Array<number>(TOPIC_DIMENSIONS).fill(0);
-    vector[CODING] = 0.55;
-    vector[WORK] = 0.5;
+    vector[CODING] = 0.5;
+    vector[WORK] = 0.55;
     return vector;
   }
   return axis(NONE);
@@ -63,7 +63,7 @@ function vectorFor(text: string): number[] {
 interface EmbeddingFixture {
   url: string;
   texts: string[][];
-  mode: "ok" | "fail" | "hang";
+  mode: "ok" | "fail" | "fail-late" | "bad-exchange-dimensions" | "hang";
   close: () => Promise<void>;
   waitForRequest: () => Promise<void>;
   reset: () => void;
@@ -94,12 +94,16 @@ async function createEmbeddingFixture(): Promise<EmbeddingFixture> {
       texts.push(input);
       while (requestWaiters.length > 0) requestWaiters.shift()!();
       if (mode === "hang") return;
-      if (mode === "fail") {
+      if (mode === "fail" || (mode === "fail-late" && texts.length === 3)) {
         response.writeHead(500).end("fixture failure");
         return;
       }
       response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ embeddings: input.map(vectorFor) }));
+      const embeddings = input.map(text => {
+        const vector = vectorFor(text);
+        return mode === "bad-exchange-dimensions" && texts.length > 1 ? vector.slice(0, -1) : vector;
+      });
+      response.end(JSON.stringify({ embeddings }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -237,7 +241,7 @@ describe("#1974 A1/A7: stepped paraphrases, filler, close competitor and switch"
       const healthy = seedExchange(db, "master:telegram", now - 120_000, "the loop returns the same item on every pass", "that is a caching bug");
       const poisonUser = Number(db.prepare(
         "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)",
-      ).run("master", "master:telegram", "user", "the doctor changed my medication", now - 60_000).lastInsertRowid);
+      ).run("master", "master:telegram", "user", "[image]", now - 60_000).lastInsertRowid);
       db.prepare(
         "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)",
       ).run("master", "master:telegram", "assistant", "", now - 59_500);
@@ -338,12 +342,12 @@ describe("#1974 A3/A4: disabled and text-less passes stay provider-free", () => 
     try {
       const db = getMemoryDb(env.memory)!;
       const t0 = env.now - 10 * 60_000;
-      seedExchange(db, "master:telegram", t0, "the loop returns the same item on every pass", "noted");
+      const healthy = seedExchange(db, "master:telegram", t0, "the loop returns the same item on every pass", "noted");
+      const poison = seedExchange(db, "master:telegram", t0 + 30_000, "", "unreadable source");
       seedExchange(db, "master:telegram", t0 + 60_000, "[image]", "noted");
-      seedExchange(db, "master:other", t0, "", "unreadable source");
-      // Keep the poison source below the watermark; a fresh turn authorizes
-      // extraction while grouping still sees the catch-up history.
-      setWatermark(db, t0 + 500);
+      // The poison turn is between healthy turns sharing one topic. Keep it
+      // below the watermark so the test exercises the grouping path.
+      setWatermark(db, t0 + 30_500);
       seedExchange(db, "master:telegram", t0 + 120_000, "fix the bug in the parser", "will do");
       const result = await runSleepCycle(baseOpts(env));
       expect(result.status).toBe("completed");
@@ -351,7 +355,9 @@ describe("#1974 A3/A4: disabled and text-less passes stay provider-free", () => 
       expect(requested.every((text) => text.trim().length > 0)).toBe(true);
       expect(requested).not.toContain("[image]");
       const created = episodes(db);
-      expect(created.some((episode) => episode.topic === "coding")).toBe(true);
+      const coding = created.find(episode => episode.topic === "coding");
+      expect(JSON.parse(coding?.source_message_ids ?? "[]")).toContain(healthy.userId);
+      expect(JSON.parse(coding?.source_message_ids ?? "[]")).not.toContain(poison.userId);
       expect(readReceipts(env.memoryDir, result.runId).some((receipt) => receipt.op === "group" && receipt.disposition === "rejected")).toBe(true);
       expect(watermark(db)).toBeGreaterThan(0);
 
@@ -400,27 +406,31 @@ describe("#1974 A5/A6: failures hold, recovery groups once, cancellation aborts 
     }
   }, 60_000);
 
-  it("a profile failure creates no episodes or watermark, and recovery groups once", async () => {
+  it.each(["fail", "fail-late", "bad-exchange-dimensions"] as const)("holds on %s and groups once on recovery", async mode => {
     const fixture = await createEmbeddingFixture();
     const env = await setupTestEnv({ seedMessages: 0, embeddingEnabled: true, embeddingUrl: fixture.url });
     canned(env);
     try {
       const db = getMemoryDb(env.memory)!;
       const t0 = env.now - 10 * 60_000;
-      seedExchange(db, "master:telegram", t0, "the loop returns the same item on every pass", "noted");
-      fixture.mode = "fail";
+      for (let i = 0; i < 17; i++) {
+        seedExchange(db, "master:telegram", t0 + i * 1_000, `the loop returns item ${i} on every pass`, `reply ${i}`);
+      }
+      fixture.mode = mode;
       const failed = await runSleepCycle(baseOpts(env));
       expect(failed.status).toBe("completed");
       expect(failed.watermarkAdvanced).toBe(false);
       expect(failed.report).toContain("episode grouping held");
       expect(episodes(db)).toHaveLength(0);
       expect(watermark(db)).toBe(0);
+      expect(fixture.texts).toHaveLength(mode === "fail" ? 1 : 3);
 
       fixture.mode = "ok";
       const recovered = await runSleepCycle(baseOpts(env, { fresh: true }));
       expect(recovered.status).toBe("completed");
       expect(episodes(db)).toHaveLength(1);
       expect(episodes(db)[0]!.topic).toBe("coding");
+      expect(JSON.parse(episodes(db)[0]!.source_message_ids)).toHaveLength(34);
     } finally {
       env.cleanup();
     }
