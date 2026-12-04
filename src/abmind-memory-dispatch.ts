@@ -360,10 +360,21 @@ export function dispatchModelContext(
     throw err;
   }
   const memoryTest = isMemoryTestMode();
-  const parts = manager.getSessionParts();
-  const core = joinCoreParts(parts);
-  const wakeUp = manager.buildWakeUp(requested, undefined, memoryTest ? { suppressFlashback: true } : undefined);
-  const text = [wakeUp, core].filter((s) => s.length > 0).join("\n\n---\n\n");
+  let text: string;
+  if (input.projection === "core") {
+    // Bundle projection: only the core builders run, so an unrelated
+    // wake-up failure cannot break `abmind bundle`.
+    text = joinCoreParts(manager.getSessionParts());
+  } else if (input.projection === "wake_up") {
+    // Wake-up projection: only the wake-up builder runs, with the daemon's
+    // MEMORY_TEST suppression and the CLI's body budget.
+    text = manager.buildWakeUp(input.userId, input.maxChars, memoryTest ? { suppressFlashback: true } : undefined);
+  } else {
+    const parts = manager.getSessionParts();
+    const core = joinCoreParts(parts);
+    const wakeUp = manager.buildWakeUp(requested, undefined, memoryTest ? { suppressFlashback: true } : undefined);
+    text = [wakeUp, core].filter((s) => s.length > 0).join("\n\n---\n\n");
+  }
   const result = { text, memoryTest };
   // The operation's 128 KiB output limit is enforced here, at the owner
   // boundary: an over-limit response fails visibly rather than being

@@ -112,6 +112,42 @@ describe("private.modelContext owner projection", () => {
     expect(out.text).toContain("Current time");
   });
 
+  it("projects only the core parts in the CLI order with the existing separators", () => {
+    const out = dispatchModelContext(manager, { userId: USER, projection: "core" });
+    const expected = [
+      `# Soul\n\n${MARK.soul}`,
+      `# Tools\n\n${MARK.tools}`,
+      `# Profile\n\n${MARK.profile}`,
+      `# Notes\n\n${MARK.notes}`,
+      `# Facts\n\n${MARK.facts}`,
+    ].join("\n\n---\n\n");
+    expect(out.memoryTest).toBe(false);
+    expect(out.text).toBe(expected);
+  });
+
+  it("projects only wake-up text and enforces the body budget there", () => {
+    insertFlashbackFact(manager);
+    const full = dispatchModelContext(manager, { userId: USER, projection: "wake_up", maxChars: 5000 });
+    expect(full.text).toContain("[Current time:");
+    expect(full.text).toContain("[Flashback]");
+    for (const marker of [MARK.soul, MARK.profile, MARK.notes, MARK.tools, MARK.facts]) {
+      expect(full.text).not.toContain(marker);
+    }
+
+    const budgeted = dispatchModelContext(manager, { userId: USER, projection: "wake_up", maxChars: 60 });
+    expect(budgeted.text.length).toBeLessThanOrEqual(60);
+    expect(budgeted.text).toContain("[Current time:");
+    expect(budgeted.text).not.toContain("[Flashback]");
+  });
+
+  it("checks the size limit against the selected projection only", () => {
+    writeFileSync(join(tmpDir, "core", "core_facts.md"), "X".repeat(140 * 1024), "utf-8");
+    const wakeUp = dispatchModelContext(manager, { userId: USER, projection: "wake_up" });
+    expect(wakeUp.text).toContain("[Current time:");
+    expect(() => dispatchModelContext(manager, { userId: USER, projection: "core" }))
+      .toThrow(/exceeds maximum size/);
+  });
+
   it("never hydrates conversation history", () => {
     insertPair(manager, MARK.recent);
     const out = dispatchModelContext(manager, { userId: USER });
@@ -120,15 +156,28 @@ describe("private.modelContext owner projection", () => {
   });
 
   it("refuses a non-primary requester with permanent unauthorized", () => {
-    try {
-      dispatchModelContext(manager, { userId: FOREIGN });
-      expect.unreachable("non-primary context must throw");
-    } catch (err) {
-      expect(err).toBeInstanceOf(PrivateMutationError);
-      const body = (err as PrivateMutationError).errorBody;
-      expect(body.code).toBe("unauthorized");
-      expect(body.retryable).toBe(false);
-      expect(body.message).toContain("non_primary_memory_owner");
+    for (const projection of [undefined, "core", "wake_up"] as const) {
+      const input = projection === undefined
+        ? { userId: FOREIGN }
+        : { userId: FOREIGN, projection };
+      try {
+        dispatchModelContext(manager, input);
+        expect.unreachable("non-primary context must throw");
+      } catch (err) {
+        expect(err).toBeInstanceOf(PrivateMutationError);
+        const body = (err as PrivateMutationError).errorBody;
+        expect(body.code).toBe("unauthorized");
+        expect(body.retryable).toBe(false);
+        expect(body.message).toContain("non_primary_memory_owner");
+      }
+    }
+  });
+
+  it("applies the personal hydration gate before either projection's builders", () => {
+    setPersonalState(getMemoryDb(manager)!, "legacy", { reason: "model-context selector test" });
+    for (const projection of ["core", "wake_up"] as const) {
+      expect(() => dispatchModelContext(manager, { userId: USER, projection }))
+        .toThrow(/personal hydration refused/);
     }
   });
 
@@ -146,6 +195,11 @@ describe("private.modelContext owner projection", () => {
     expect(dumped).toContain(MARK.tools);
     expect(dumped).toContain("Current time");
     expect(dumped).not.toContain("[Flashback]");
+
+    const wakeUpOnly = dispatchModelContext(manager, { userId: USER, projection: "wake_up", maxChars: 5000 });
+    expect(wakeUpOnly.memoryTest).toBe(true);
+    expect(wakeUpOnly.text).toContain("Current time");
+    expect(wakeUpOnly.text).not.toContain("[Flashback]");
   });
 
   it("maps a missing primary identity to unavailable, not unauthorized", async () => {
@@ -179,10 +233,20 @@ describe("private.modelContext owner projection", () => {
     }
   });
 
-  it("rejects unknown input fields instead of ignoring them", () => {
+  it("rejects unknown input fields and validates the projection selector", () => {
     expect(validatePayload("private.modelContext", { userId: USER })).toBeNull();
+    expect(validatePayload("private.modelContext", { userId: USER, projection: "core" })).toBeNull();
+    expect(validatePayload("private.modelContext", { userId: USER, projection: "wake_up", maxChars: 10 })).toBeNull();
     expect(validatePayload("private.modelContext", { userId: USER, includeHistory: true } as never))
       .toContain("unknown field");
     expect(validatePayload("private.modelContext", {} as never)).toContain("userId");
+    expect(validatePayload("private.modelContext", { userId: USER, projection: "bogus" } as never))
+      .toContain("projection");
+    expect(validatePayload("private.modelContext", { userId: USER, maxChars: 10 } as never))
+      .toContain("only valid for the wake_up projection");
+    expect(validatePayload("private.modelContext", { userId: USER, projection: "core", maxChars: 10 } as never))
+      .toContain("only valid for the wake_up projection");
+    expect(validatePayload("private.modelContext", { userId: USER, projection: "wake_up", maxChars: Number.POSITIVE_INFINITY } as never))
+      .toContain("finite number");
   });
 });

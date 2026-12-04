@@ -1,6 +1,7 @@
 import type {
   AbmindMethod, AbmindMethodMap, AbmindTransport, AbmindCapabilitiesV1, AbmindErrorBodyV1, AbmindErrorCodeV1,
   AbmindFailureActionV1, AbmindFailureStageV1, AbmindCurrentV1,
+  ModelContextInput, ModelContextOutput,
 } from "./abmind-protocol.js";
 import { ABMIND_PROTOCOL_VERSION, ERROR_MESSAGE_MAX, REQUEST_ID_MAX, errorContract, isIdempotencyRequired } from "./abmind-protocol.js";
 import { redactSecrets } from "./redact-secrets.js";
@@ -76,8 +77,9 @@ export interface AbmindPrivateMemoryApi {
   }>;
   getRuntimeStatus(input?: { userId?: string }): Promise<any>;
   getCoreKnowledge(input: { userId: string }): Promise<string>;
-  /** #1384 — safe owner-composed model context (primary-owner gated). */
-  modelContext(input: { userId: string }): Promise<{ text: string; memoryTest: boolean }>;
+  /** #1384 — safe owner-composed model context (primary-owner gated).
+   *  #1978 — optional single-projection selectors for the context CLIs. */
+  modelContext(input: ModelContextInput): Promise<ModelContextOutput>;
   // #1515/#1965: owner-scoped durable Dreamy clarification questions.
   dreamQuestions: {
     list(userId: string, status?: DreamQuestionStatus, limit?: number): Promise<{ questions: DreamQuestionWireProjection[] }>;

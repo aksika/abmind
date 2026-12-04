@@ -1,10 +1,17 @@
 #!/usr/bin/env node
-/** abmind wake-up — Print current wake-up context. */
+/**
+ * abmind wake-up — Print current wake-up context.
+ *
+ * #1978 — served by the daemon through private.modelContext(wake_up); the CLI
+ * never opens SQLite or falls back to a second manager. MEMORY_TEST suppression
+ * is evaluated in the daemon, and runtime failures keep stdout empty.
+ */
 import { runCliRaw } from "../src/cli-runner-raw.js";
 import type { FlagSpec } from "../src/cli-flags.js";
-import { getMemoryClient, closeClient } from "../src/backend-factory.js";
-import { MemoryManager } from "../src/memory-manager.js";
+import { createLocalClient } from "../src/backend-factory.js";
+import type { AbmindClient } from "../src/abmind-client.js";
 import { requirePrimaryUserId } from "../src/user-utils.js";
+import { formatContextCommandError, formatContextDaemonError } from "../src/context-cli.js";
 
 const FLAGS: readonly FlagSpec[] = [
   { name: "max-chars", type: "number" },
@@ -15,28 +22,48 @@ await runCliRaw(import.meta.url, {
   help: `Usage:
   abmind wake-up [--max-chars N]
 
-Prints the current wake-up context (core memories, timelines, emotional
-highlights) for the master user, capped at max-chars (default 5000).`,
+Prints the current wake-up context (current time, flashback) for the primary
+user from the running abmind daemon, with the body capped at max-chars
+(default 5000). Start the daemon with \`abmind start\` if needed.`,
   flags: FLAGS,
   handler: async ({ args }) => {
     const maxChars = args["max-chars"] !== undefined ? Number(args["max-chars"]) : 5000;
-
-    const client = await getMemoryClient(false);
-    const memory = client as MemoryManager;
+    let client: AbmindClient | undefined;
     try {
       const primaryUserId = requirePrimaryUserId();
-      // #1869 — wake-up output is host-injected (model-bound): the flashback
-      // drops out under MEMORY_TEST=ON while the time line stays.
-      const { isMemoryTestMode } = await import("../src/core-composition.js");
-      const wakeUp = memory.buildWakeUp(primaryUserId, maxChars, isMemoryTestMode() ? { suppressFlashback: true } : undefined);
-      if (wakeUp) {
-        console.log(wakeUp);
-        console.log(`\n--- ${wakeUp.length} chars, maxChars=${maxChars} ---`);
+      try {
+        client = await createLocalClient();
+      } catch (err) {
+        console.error(formatContextDaemonError("wake-up", err));
+        process.exitCode = 1;
+        return;
+      }
+
+      // #1869 — wake-up output is host-injected (model-bound): the daemon drops
+      // the flashback under MEMORY_TEST=ON while the time line stays.
+      const { text } = await client.privateMemory.modelContext({
+        userId: primaryUserId,
+        projection: "wake_up",
+        maxChars,
+      });
+      if (text) {
+        console.log(text);
+        console.log(`\n--- ${text.length} chars, maxChars=${maxChars} ---`);
       } else {
         console.log("No wake-up context available.");
       }
+    } catch (err) {
+      console.error(formatContextCommandError("wake-up", err));
+      process.exitCode = 1;
     } finally {
-      closeClient(client);
+      if (client) {
+        try {
+          await client.close();
+        } catch (err) {
+          console.error(`[abmind wake-up] failed to close the daemon connection: ${err instanceof Error ? err.message : String(err)}`);
+          process.exitCode = 1;
+        }
+      }
     }
   },
 });

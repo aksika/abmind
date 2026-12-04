@@ -345,13 +345,26 @@ function validateUserIdOnlyPayload(payload: unknown): string | null {
 
 // #1384 — strict single-field owner projection input: unknown fields are
 // rejected so a caller cannot smuggle options the owner does not implement.
+// #1978 — the context CLIs select a single projection; the character budget
+// applies only to the wake-up projection.
 function validateModelContextPayload(payload: unknown): string | null {
   const p = payload as Record<string, unknown>;
   const userIdError = payloadRequiredString(p, "userId");
   if (userIdError) return userIdError;
   if ((p.userId as string).length > PRINCIPAL_ID_MAX) return `userId exceeds ${PRINCIPAL_ID_MAX} characters`;
   for (const key of Object.keys(p)) {
-    if (key !== "userId") return `unknown field: ${key}`;
+    if (key !== "userId" && key !== "projection" && key !== "maxChars") {
+      return `unknown field: ${key}`;
+    }
+  }
+  if (p.projection !== undefined && p.projection !== "core" && p.projection !== "wake_up") {
+    return 'projection must be "core" or "wake_up"';
+  }
+  if (p.maxChars !== undefined) {
+    if (p.projection !== "wake_up") return "maxChars is only valid for the wake_up projection";
+    if (typeof p.maxChars !== "number" || !Number.isFinite(p.maxChars)) {
+      return "maxChars must be a finite number";
+    }
   }
   return null;
 }

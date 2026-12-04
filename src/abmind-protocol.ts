@@ -240,8 +240,11 @@ export interface AbmindMethodMap {
   // no conversation-history hydration. Non-primary requesters are refused
   // with unauthorized (permanent); only a missing primary identity is
   // unavailable. MEMORY_TEST is evaluated owner-side.
+  // #1978 — `projection` lets the context CLIs request only the builders they
+  // print. Absent keeps the combined MCP context; `maxChars` is accepted only
+  // for the wake_up projection.
   "private.modelContext": {
-    input: { userId: string };
+    input: { userId: string; projection?: "core" | "wake_up"; maxChars?: number };
     output: { text: string; memoryTest: boolean };
   };
   "private.lifecycleObserve": { input: ObservationInput; output: ObservationReceipt };
