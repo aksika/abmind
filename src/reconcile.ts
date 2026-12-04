@@ -1,8 +1,8 @@
 /**
  * reconcile.ts — ensure ~/.abmind/ runtime tree matches source templates.
  * OVERWRITE: source-controlled dirs (prompts/sleep) — always fresh.
- * MANAGED: repo-owned files inside user-owned dirs (config/sleep.json) —
- *   always fresh, so shipped sleep steps reach existing homes on update.
+ * MANAGED: repo-owned files inside user-owned dirs (config/sleep.json,
+ *   memory/core/memory-tools.md) — always fresh.
  * SEED: user-owned dirs (memory/core, config) — only if file missing.
  * EXCEPTIONS: personalized files (memory/core/SOUL.md) — handled by
  *   `src/soul-seeder.ts`, not by this module. See #1323, #1324.
@@ -18,10 +18,15 @@ const OVERWRITE: string[][] = [["prompts", "sleep"]];
  * refresh on every run. `config/sleep.json` owns the shipped sleep step
  * list — SEED-only left existing homes on the pre-#1912 12-step manifest
  * (no review-and-repair), so normal sleeps recorded `unreviewed` forever.
- * Operator edits to this file do not survive `abmind update`; tune timeouts
- * or eligibility by other means, not by editing the shipped manifest.
+ * `memory/core/memory-tools.md` is shipped model instructions, not user
+ * data: SEED-only left existing homes on stale store commands after the CLI
+ * changed (#1977). Operator edits to these files do not survive
+ * `abmind update`; tune behavior elsewhere.
  */
-const MANAGED_FILES: string[][] = [["config", "sleep.json"]];
+const MANAGED_FILES: string[][] = [
+  ["config", "sleep.json"],
+  ["memory", "core", "memory-tools.md"],
+];
 const MANAGED_KEYS: ReadonlySet<string> = new Set(MANAGED_FILES.map((p) => p.join("/")));
 
 /** SEED dirs walked recursively; missing files copied if dst is absent. */

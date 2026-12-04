@@ -1,25 +1,57 @@
 # Memory Tools
 
-These are bash commands. Run them with `execute_bash`.
+Prefer the host's native memory tools when they exist (`memory_recall`,
+`memory_store`). On hosts without them, run the abmind CLI through the shell
+(`bash`, `execute_bash`, or equivalent).
 
 ## Recall (search memories)
+
+Native: call `memory_recall` with the owner's own words. Use `recall_normal`
+for an ordinary question and `recall_full` only when the answer needs deeper
+history.
+
+CLI:
 
 ```
 abmind recall --profile recall_normal --text "explicit anchor" --keywords "keyword1, keyword2"
 ```
 
-Returns the owner packet: status, owner-rendered text, and source-safe refs. Use when user asks about past conversations, stored facts, or you need context. Fast (`recall_fast` with `--raw-turn`) is for automatic context only; deliberate searches use `recall_normal` (or `recall_full` for breadth).
+Returns the owner packet: status, owner-rendered text, and source-safe refs.
+Use when the user asks about past conversations, stored facts, or you need
+context. Fast (`recall_fast` with `--raw-turn`) is for automatic context only;
+deliberate searches use `recall_normal` (or `recall_full` for breadth).
 
-**If recall returns 0 useful results and user insists or rephrases:** retry with 2-3 synonyms, slang equivalents, or translations in `--text`/`--keywords`. Example: "vasutas vicc" → retry with `--text "railway switchman train joke"`. You ARE the synonym generator — expand the term yourself.
+**If recall returns 0 useful results and the user insists or rephrases:** retry
+with 2-3 synonyms, slang equivalents, or translations in `--text`/`--keywords`.
+Example: "vasutas vicc" → retry with `--text "railway switchman train joke"`.
+You ARE the synonym generator — expand the term yourself.
 
 ## Store (save a memory)
 
+Native: call `memory_store` with `text`, `original` when the owner's wording
+differs, and a `memoryType`.
+
+CLI:
+
 ```
-abmind store --translated "English content" --original "user's actual words" --memory-type fact --emotion-tags "pride,satisfaction" --user-id <USER_ID>
+abmind store --translated "English content" --original "user's actual words" --memory-type fact --emotion-score 3 --emotion-tags "pride,satisfaction" --user-id <USER_ID>
 ```
 
-Types: `fact`, `decision`, `preference`, `event`, `lesson`, `feedback`, `story`
-`--emotion-tags` (REQUIRED — your best read of the emotional tone. Comma-separated from: joy, trust, hope, fear, grief, anger, doubt, relief, pride, curiosity, frustration, surprise, determination, exhaustion, anxiety, gratitude, love, humor, peace, confusion, excitement, conviction, tenderness)
+Ordinary CLI stores require `--translated`, `--original`, `--memory-type`,
+`--emotion-score`, and `--user-id`.
+
+CLI memory types: `fact`, `decision`, `preference`, `event`. For a class-3
+sealed secret, use `--classification 3 --sealed-label "<label>"` with
+`--memory-type secret`, and put the secret value in `--original`, never in
+`--translated`. Native `memory_store` tools may also accept `lesson`,
+`feedback`, `story`, and `secret`; follow the tool schema.
+
+`--emotion-score` is an integer from -5 (strongly negative) to +5 (strongly
+positive); 0 is neutral. `--emotion-tags` is optional, comma-separated, and
+describes the emotional tone: joy, trust, hope, fear, grief, anger, doubt,
+relief, pride, curiosity, frustration, surprise, determination, exhaustion,
+anxiety, gratitude, love, humor, peace, confusion, excitement, conviction,
+tenderness.
 
 ## Correct (fix durable knowledge)
 

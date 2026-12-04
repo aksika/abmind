@@ -57,6 +57,24 @@ describe("reconcile", () => {
       expect(content).toBe(userFile);
     });
 
+    it("refreshes managed memory-tools.md on update while preserving other core files (#1977)", () => {
+      reconcile(templates, home);
+      const tools = join(home, "memory", "core", "memory-tools.md");
+      expect(readFileSync(tools, "utf-8")).toBe("# memory-tools\n");
+
+      // An existing home keeps a stale copy; the next update must heal it.
+      writeFileSync(tools, "# stale store flags\n");
+      const notes = join(home, "memory", "core", "agent_notes.md");
+      const userNotes = "# user's own notes\n";
+      writeFileSync(notes, userNotes);
+      writeFileSync(join(templates, "memory", "core", "memory-tools.md"), "# current memory-tools\n");
+
+      reconcile(templates, home);
+
+      expect(readFileSync(tools, "utf-8")).toBe("# current memory-tools\n");
+      expect(readFileSync(notes, "utf-8")).toBe(userNotes);
+    });
+
     it("seeds sleep.json on first run and refreshes it on later runs (managed, #1912)", () => {
       // First run — absent → seeded from template.
       reconcile(templates, home);
