@@ -6,6 +6,7 @@ import type { DoctorCheckResult, DoctorRepairAction, DoctorRepairResult } from "
 import type { MemoryManager } from "./memory-manager.js";
 import { getMemoryDb } from "./memory-manager.js";
 import { getAbmindEnv } from "./env-schema.js";
+import { recallProjectionStatus } from "./recall-projection-build.js";
 import { parseDailyWrittenAt, parseLegacyDailyWriteTs } from "./sleep/sleep-daily-summary.js";
 
 export interface DiagnosticsDeps {
@@ -77,6 +78,32 @@ export async function runDiagnostics(deps: { manager: MemoryManager; memoryDir: 
     } catch { results.push(skip("fts-integrity", "FTS integrity", "check failed")); }
   } else {
     results.push(skip("fts-integrity", "FTS integrity", "no DB"));
+  }
+
+  // #1983 — embeddings only serve recall when every indexed document has a
+  // compatible vector. The daemon maintainer fills gaps automatically, so a
+  // reported gap means upkeep is behind or the provider is failing.
+  if (db) {
+    try {
+      const status = recallProjectionStatus(db);
+      if (!status.embeddingConfigured) {
+        results.push(skip("recall-vectors", "recall vectors", "embeddings not configured"));
+      } else if (status.state !== "ready" || status.indexedDocuments === 0) {
+        results.push(skip("recall-vectors", "recall vectors", `projection ${status.state}`));
+      } else if (status.vectorsIndexed >= status.indexedDocuments) {
+        results.push(ok("recall-vectors", "recall vectors", `${status.vectorsIndexed}/${status.indexedDocuments} documents`));
+      } else {
+        results.push(warn(
+          "recall-vectors",
+          "recall vectors",
+          `${status.vectorsIndexed}/${status.indexedDocuments} documents embedded; daemon upkeep will catch up`,
+        ));
+      }
+    } catch {
+      results.push(skip("recall-vectors", "recall vectors", "coverage check failed"));
+    }
+  } else {
+    results.push(skip("recall-vectors", "recall vectors", "no DB"));
   }
 
   // WAL size

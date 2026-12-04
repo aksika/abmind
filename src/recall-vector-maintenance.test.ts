@@ -1,0 +1,370 @@
+/**
+ * #1983 acceptance — daemon-owned recall vector upkeep.
+ *
+ * The external boundary is a deterministic local HTTP endpoint implementing
+ * the Ollama embed shape. Everything else runs the real daemon host,
+ * projection, store and owned-recall composition.
+ */
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type Database from "better-sqlite3";
+import { AbmindServiceHost } from "./abmind-service-host.js";
+import { InjectableProcessIdentity } from "./abmind-owner-lease.js";
+import { ABMIND_PROTOCOL_VERSION, type AbmindRequestV1, type ServiceCallContext } from "./abmind-protocol.js";
+import { _resetAbmindEnv } from "./env-schema.js";
+import { initializeDatabase } from "./memory-db.js";
+import { ensureInitialized } from "./ensure-initialized.js";
+import { getLogLevel, setLogLevel } from "./mem-logger.js";
+import { getMemoryDb } from "./memory-manager.js";
+import { makeMemoryTestConfig } from "./test-helpers.js";
+import { setPersonalState } from "./personal-schema.js";
+import { storeDurable } from "./personal-durable.js";
+import { buildRecallProjection, recallProjectionStatus } from "./recall-projection-build.js";
+import { RecallVectorMaintainer } from "./recall-vector-maintenance.js";
+import { ownedRecall } from "./owned-recall.js";
+import { OWNED_RECALL_CONTRACT } from "./owned-recall-contract.js";
+import { runDiagnostics } from "./operator-diagnostics.js";
+import { resetContinuationsForTests } from "./owned-continuation.js";
+import { resetEmbedGateForTests } from "./owned-embedding-gate.js";
+
+const OWNER = "vector-owner";
+const DIM = 8;
+
+function axis(index: number): Float32Array {
+  const vector = new Float32Array(DIM);
+  vector[index] = 1;
+  return vector;
+}
+
+/** Paraphrase fixture: lexical tokens differ, the vectors agree. */
+function vectorFor(text: string): Float32Array {
+  return /(boat|harbor|ferry|schedule)/i.test(text) ? axis(1) : axis(2);
+}
+
+interface EmbedFixture {
+  url: string;
+  mode: "ok" | "fail";
+  requests: number;
+  close: () => Promise<void>;
+}
+
+async function createEmbedFixture(): Promise<EmbedFixture> {
+  const fixture: EmbedFixture = {
+    url: "",
+    mode: "ok",
+    requests: 0,
+    close: async () => {},
+  };
+  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    let raw = "";
+    request.setEncoding("utf-8");
+    request.on("data", (chunk: string) => { raw += chunk; });
+    request.on("end", () => {
+      if (!request.url?.startsWith("/api/embed")) {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ models: [{ name: "nomic-embed-text" }] }));
+        return;
+      }
+      fixture.requests++;
+      if (fixture.mode === "fail") {
+        response.writeHead(500).end("fixture failure");
+        return;
+      }
+      let input: string[] = [];
+      try {
+        const body = JSON.parse(raw) as { input?: unknown };
+        input = Array.isArray(body.input)
+          ? body.input.filter((value): value is string => typeof value === "string")
+          : [];
+      } catch {
+        // Malformed fixture input returns an empty embedding list below.
+      }
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ embeddings: input.map((text) => [...vectorFor(text)]) }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  fixture.url = `http://127.0.0.1:${address.port}`;
+  fixture.close = () => new Promise<void>((resolve) => server.close(() => resolve()));
+  return fixture;
+}
+
+const savedEnv: Record<string, string | undefined> = {};
+const ENV_KEYS = [
+  "ABMIND_HOME",
+  "ABMIND_USER_ID",
+  "EMBEDDING_ENABLED",
+  "EMBEDDING_URL",
+  "EMBEDDING_MODEL",
+  "EMBEDDING_DIMENSIONS",
+  "EMBEDDING_SIMILARITY_THRESHOLD",
+] as const;
+
+let fixture: EmbedFixture;
+let tmpDir: string;
+let savedLogLevel: ReturnType<typeof getLogLevel>;
+
+beforeAll(async () => {
+  fixture = await createEmbedFixture();
+  for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+  process.env["EMBEDDING_ENABLED"] = "true";
+  process.env["EMBEDDING_URL"] = fixture.url;
+  process.env["EMBEDDING_MODEL"] = "nomic-embed-text";
+  process.env["EMBEDDING_DIMENSIONS"] = String(DIM);
+  process.env["EMBEDDING_SIMILARITY_THRESHOLD"] = "0.5";
+  savedLogLevel = getLogLevel();
+  _resetAbmindEnv();
+});
+
+afterAll(async () => {
+  for (const key of ENV_KEYS) {
+    const value = savedEnv[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  setLogLevel(savedLogLevel);
+  _resetAbmindEnv();
+  await fixture.close();
+});
+
+beforeEach(() => {
+  fixture.mode = "ok";
+  fixture.requests = 0;
+  tmpDir = mkdtempSync(join(tmpdir(), "recall-vectors-"));
+  const home = join(tmpDir, "home");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "manifest.json"), JSON.stringify({ encryptionUser: OWNER }));
+  process.env["ABMIND_HOME"] = home;
+  delete process.env["ABMIND_USER_ID"];
+  _resetAbmindEnv();
+  resetContinuationsForTests();
+  resetEmbedGateForTests();
+});
+
+afterEach(() => {
+  rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function openReadyDb(memoryDir: string): Database.Database {
+  const db = initializeDatabase(join(memoryDir, "memory.db"));
+  ensureInitialized(db, memoryDir);
+  setPersonalState(db, "ready", { reason: "vector maintenance test ready" });
+  return db;
+}
+
+function seedDurable(db: Database.Database, content: string): number {
+  return storeDurable(db, {
+    userId: OWNER,
+    memoryType: "fact",
+    content,
+    authority: "inference",
+    authorityBasis: "test evidence",
+    applicabilityScope: { scope: "general" },
+    provenance: {},
+    evidence: [{ kind: "direct", ref: "direct", excerpt: content, classification: 1 }],
+    actorId: "test",
+  }).id;
+}
+
+function vectorCount(db: Database.Database): number {
+  return (db.prepare("SELECT COUNT(*) AS c FROM recall_vectors").get() as { c: number }).c;
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const startedAt = Date.now();
+  while (!condition()) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error("timed out waiting for vector upkeep");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+function serviceContext(): ServiceCallContext {
+  return {
+    principalId: OWNER,
+    role: "local_user",
+    grantedDomains: new Set(["system", "private", "operational"]),
+    authenticatedBy: "embedded",
+  };
+}
+
+function storeRequest(key: string, content: string): AbmindRequestV1<"private.instantStore"> {
+  return {
+    version: ABMIND_PROTOCOL_VERSION,
+    requestId: `request-${key}`,
+    method: "private.instantStore",
+    idempotencyKey: key,
+    payload: {
+      userId: OWNER,
+      contentEn: content,
+      contentOriginal: content,
+      memoryType: "fact",
+      emotionScore: 0,
+    },
+  };
+}
+
+async function startDaemonHost(memoryDir: string): Promise<AbmindServiceHost> {
+  const host = new AbmindServiceHost({
+    mode: "daemon",
+    memory: makeMemoryTestConfig(memoryDir),
+    policy: {
+      principalId: OWNER,
+      role: "local_user",
+      grantedDomains: ["system", "private", "operational"],
+      authenticatedBy: "embedded",
+    },
+    leaseRoot: join(memoryDir, "leases"),
+    processIdentity: new InjectableProcessIdentity({ pid: 7101, startToken: "vector-boot" }),
+  });
+  await host.start();
+  return host;
+}
+
+function diagnosticStatus(checks: Awaited<ReturnType<typeof runDiagnostics>>): string | undefined {
+  return checks.find((check) => check.id === "recall-vectors")?.status;
+}
+
+describe("daemon recall vector upkeep", () => {
+  it("embeds a stored durable and owned recall serves it without the CLI", async () => {
+    const host = await startDaemonHost(tmpDir);
+    try {
+      const db = getMemoryDb(host.manager!);
+      if (!db) throw new Error("host database missing");
+      expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+
+      const stored = await host.service!.handle(
+        storeRequest("store-paraphrase", "the boat leaves at nine"),
+        serviceContext(),
+      );
+      expect(stored.ok).toBe(true);
+      expect(vectorCount(db)).toBe(0);
+
+      // Observability before upkeep catches up: a configured embedding
+      // surface with indexed documents must report the gap.
+      const before = await runDiagnostics({ manager: host.manager!, memoryDir: tmpDir });
+      expect(diagnosticStatus(before)).toBe("warn");
+
+      await waitFor(() => vectorCount(db) === 1);
+      expect(recallProjectionStatus(db).vectorsIndexed).toBe(1);
+
+      const after = await runDiagnostics({ manager: host.manager!, memoryDir: tmpDir });
+      expect(diagnosticStatus(after)).toBe("ok");
+
+      const packet = await ownedRecall(host.manager!, {
+        contract: OWNED_RECALL_CONTRACT,
+        profile: "recall_normal",
+        identity: { principal: OWNER },
+        query: { text: "harbor ferry schedule" },
+      }, { skipAllowed: false });
+      expect(packet.stageOutcomes.Se?.status).toBe("completed");
+      expect(packet.stageOutcomes.Se?.hitCount).toBeGreaterThan(0);
+      expect(packet.items.some((item) => item.rationale.includes("embedding"))).toBe(true);
+    } finally {
+      await host.stop();
+    }
+  });
+
+  it("catches up documents that lack vectors when the daemon starts", async () => {
+    const db = openReadyDb(tmpDir);
+    seedDurable(db, "the boat leaves at nine");
+    expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+    expect(vectorCount(db)).toBe(0);
+    db.close();
+
+    const host = await startDaemonHost(tmpDir);
+    try {
+      const live = getMemoryDb(host.manager!);
+      if (!live) throw new Error("host database missing");
+      await waitFor(() => vectorCount(live) === 1);
+      expect(recallProjectionStatus(live).vectorsIndexed).toBe(1);
+    } finally {
+      await host.stop();
+    }
+  });
+
+  it("triggers upkeep after a sleep run settles", async () => {
+    const host = await startDaemonHost(tmpDir);
+    try {
+      const db = getMemoryDb(host.manager!);
+      if (!db) throw new Error("host database missing");
+      setPersonalState(db, "ready", { reason: "vector maintenance test ready" });
+      expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+      // Seed directly: only the sleep-settled trigger can schedule this run.
+      seedDurable(db, "the boat leaves at nine");
+      expect(vectorCount(db)).toBe(0);
+
+      const started = host.sleepCoordinator!.start("manual");
+      expect(started.status).toBe("accepted");
+      await waitFor(() => host.sleepCoordinator!.getStatus().state !== "running", 10_000);
+      await waitFor(() => vectorCount(db) === 1);
+    } finally {
+      await host.stop();
+    }
+  });
+});
+
+describe("RecallVectorMaintainer", () => {
+  it("logs a provider failure once per streak and fills vectors after recovery", async () => {
+    const db = openReadyDb(tmpDir);
+    seedDurable(db, "the boat leaves at nine");
+    expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+    let providerUp = false;
+    let embeds = 0;
+    const maintainer = new RecallVectorMaintainer(db, OWNER, async () => {
+      embeds++;
+      return providerUp ? axis(1) : null;
+    });
+    setLogLevel("low");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      maintainer.requestRun("start");
+      await waitFor(() => !maintainer.isRunning);
+      maintainer.requestRun("still-down");
+      await waitFor(() => !maintainer.isRunning);
+      const unavailable = errors.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.includes("embedding provider unavailable"));
+      expect(unavailable).toHaveLength(1);
+      expect(vectorCount(db)).toBe(0);
+
+      providerUp = true;
+      maintainer.requestRun("recovered");
+      await waitFor(() => vectorCount(db) === 1);
+      expect(embeds).toBe(3);
+    } finally {
+      maintainer.stop();
+      errors.mockRestore();
+      db.close();
+    }
+  });
+
+  it("coalesces triggers during a run into exactly one re-run", async () => {
+    const db = openReadyDb(tmpDir);
+    seedDurable(db, "the boat leaves at nine");
+    expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+    let embeds = 0;
+    setLogLevel("off");
+    const maintainer = new RecallVectorMaintainer(db, OWNER, async () => {
+      embeds++;
+      return null;
+    });
+    try {
+      maintainer.requestRun("first");
+      maintainer.requestRun("during-run-1");
+      maintainer.requestRun("during-run-2");
+      await waitFor(() => !maintainer.isRunning);
+      // Two runs total: the original plus one coalesced re-run. Each run
+      // probes the provider once because the first probe fails.
+      expect(embeds).toBe(2);
+    } finally {
+      maintainer.stop();
+      db.close();
+    }
+  });
+});

@@ -19,6 +19,10 @@ import type { SleepEvent } from "./sleep/contracts.js";
 import { isResumableSleepState, readStateFile } from "./sleep/state.js";
 import { resolveAbmindHome } from "./deploy-lib/paths.js";
 import { resolveOwnerSnapshot, PrimaryIdentityError } from "./user-utils.js";
+import {
+  DURABLE_STORE_VECTOR_DEBOUNCE_MS,
+  RecallVectorMaintainer,
+} from "./recall-vector-maintenance.js";
 
 export interface AbmindOwnerConfig {
   mode: "embedded" | "daemon";
@@ -108,6 +112,7 @@ export class AbmindServiceHost {
   private stopPromise_: Promise<void> | null = null;
   private stopRequested_ = false;
   private sleepCoordinator_: SleepCoordinator | null = null;
+  private vectorMaintainer_: RecallVectorMaintainer | null = null;
 
   constructor(config: AbmindOwnerConfig) {
     this.config_ = config;
@@ -190,68 +195,84 @@ export class AbmindServiceHost {
 
       ensureInitialized(db!, this.config_.memory.memoryDir);
 
+      // #1983: only the long-running daemon owns vector upkeep. Embedded
+      // owners are short-lived and would race the daemon on each call.
+      if (this.config_.mode === "daemon") {
+        this.vectorMaintainer_ = new RecallVectorMaintainer(db!, ownerSnapshot, (text) => {
+          const provider = manager.getEmbeddingProvider();
+          return provider ? provider.embedText(text) : Promise.resolve(null);
+        });
+      }
+
       const serverInstanceId = localLease.instanceId;
       const sleepCoordinator = new SleepCoordinator(join(this.config_.memory.memoryDir, "sleep-last-run.json"));
       this.sleepCoordinator_ = sleepCoordinator;
       sleepCoordinator.registerServices({
         startSleep: async (mode, level, fresh, runId) => {
-          const runMode = mode === "resume" ? "resume" : mode === "manual" ? "manual" : "scheduled";
-          const runtime = {
-            // #1859: daemon-bridged proposal-only enforcement resolves from
-            // the connected provider lease: the getter reflects the current
-            // lease holder's declared capabilities, and queueCompletion
-            // refuses proposal-only turns to an incapable lease. Either path
-            // fails the step closed without a model call.
-            get proposalOnlyCapable(): boolean {
-              return sleepCoordinator.runtimeBroker.proposalCapable();
-            },
-            complete: async (request: import("./sleep/contracts.js").SleepCompletionRequest): Promise<string | import("./sleep/contracts.js").SleepCompletionResult> => {
-              // #1676: deadlineAt is the current provider attempt's absolute
-              // deadline — abmind refreshes it per attempt, so this adapter
-              // must not treat it as one immutable logical-step deadline.
-              // Compute the remaining broker window from the supplied value —
-              // a normal sleep request must never silently fall back to the
-              // broker's 180s default, and an expired attempt must not queue.
-              const remainingMs = request.deadlineAt - Date.now();
-              if (remainingMs <= 0) {
-                throw new SleepModelFailureError(
-                  request.stepId,
-                  "step_deadline",
-                  `Logical step ${request.stepId} deadline already exhausted (${remainingMs}ms) — not queueing`,
+          try {
+            const runMode = mode === "resume" ? "resume" : mode === "manual" ? "manual" : "scheduled";
+            const runtime = {
+              // #1859: daemon-bridged proposal-only enforcement resolves from
+              // the connected provider lease: the getter reflects the current
+              // lease holder's declared capabilities, and queueCompletion
+              // refuses proposal-only turns to an incapable lease. Either path
+              // fails the step closed without a model call.
+              get proposalOnlyCapable(): boolean {
+                return sleepCoordinator.runtimeBroker.proposalCapable();
+              },
+              complete: async (request: import("./sleep/contracts.js").SleepCompletionRequest): Promise<string | import("./sleep/contracts.js").SleepCompletionResult> => {
+                // #1676: deadlineAt is the current provider attempt's absolute
+                // deadline — abmind refreshes it per attempt, so this adapter
+                // must not treat it as one immutable logical-step deadline.
+                // Compute the remaining broker window from the supplied value —
+                // a normal sleep request must never silently fall back to the
+                // broker's 180s default, and an expired attempt must not queue.
+                const remainingMs = request.deadlineAt - Date.now();
+                if (remainingMs <= 0) {
+                  throw new SleepModelFailureError(
+                    request.stepId,
+                    "step_deadline",
+                    `Logical step ${request.stepId} deadline already exhausted (${remainingMs}ms) — not queueing`,
+                  );
+                }
+                const admission = sleepCoordinator.runtimeBroker.queueCompletion(
+                  request.runId, request.stepId, request.prompt, remainingMs,
+                  request.proposalOnly === true ? { proposalOnly: true } : undefined,
                 );
-              }
-              const admission = sleepCoordinator.runtimeBroker.queueCompletion(
-                request.runId, request.stepId, request.prompt, remainingMs,
-                request.proposalOnly === true ? { proposalOnly: true } : undefined,
-              );
-              if (admission.status !== "queued") {
-                // #1681: a non-queued admission is a terminal provider refusal.
-                // The typed error carries the stable code and the step id so
-                // the final sleep failure message distinguishes
-                // provider_unavailable from completion_pending.
-                throw new RuntimeCompletionAdmissionError(admission.status, request.stepId);
-              }
-              return sleepCoordinator.runtimeBroker.waitForCompletion(admission.completionId, request.signal) as Promise<string | import("./sleep/contracts.js").SleepCompletionResult>;
-            },
-          };
-          const result = await runSleepCycle({
-            runtime,
-            mode: runMode,
-            level: level ? parseLevel(level) : undefined,
-            fresh,
-            runId,
-            signal: sleepCoordinator.abortSignal ?? undefined,
-            memoryManager: manager,
-            onEvent: (event: SleepEvent) => {
-              if (event.type === "cycle_started") sleepCoordinator.pushEvent("cycle_started", runMode);
-              else if (event.type === "step_started") sleepCoordinator.pushEvent("step_started", event.stepId);
-              else if (event.type === "step_completed") sleepCoordinator.pushEvent("step_completed", event.step.id);
-              else if (event.type === "step_skipped") sleepCoordinator.pushEvent("step_skipped", event.step.id);
-              else if (event.type === "step_failed") sleepCoordinator.pushEvent("step_failed", event.step.id);
-              else if (event.type === "cycle_finished") sleepCoordinator.pushEvent("cycle_finished", event.result.status);
-            },
-          });
-          return { status: result.status, report: result.report, resumable: result.resumable };
+                if (admission.status !== "queued") {
+                  // #1681: a non-queued admission is a terminal provider refusal.
+                  // The typed error carries the stable code and the step id so
+                  // the final sleep failure message distinguishes
+                  // provider_unavailable from completion_pending.
+                  throw new RuntimeCompletionAdmissionError(admission.status, request.stepId);
+                }
+                return sleepCoordinator.runtimeBroker.waitForCompletion(admission.completionId, request.signal) as Promise<string | import("./sleep/contracts.js").SleepCompletionResult>;
+              },
+            };
+            const result = await runSleepCycle({
+              runtime,
+              mode: runMode,
+              level: level ? parseLevel(level) : undefined,
+              fresh,
+              runId,
+              signal: sleepCoordinator.abortSignal ?? undefined,
+              memoryManager: manager,
+              onEvent: (event: SleepEvent) => {
+                if (event.type === "cycle_started") sleepCoordinator.pushEvent("cycle_started", runMode);
+                else if (event.type === "step_started") sleepCoordinator.pushEvent("step_started", event.stepId);
+                else if (event.type === "step_completed") sleepCoordinator.pushEvent("step_completed", event.step.id);
+                else if (event.type === "step_skipped") sleepCoordinator.pushEvent("step_skipped", event.step.id);
+                else if (event.type === "step_failed") sleepCoordinator.pushEvent("step_failed", event.step.id);
+                else if (event.type === "cycle_finished") sleepCoordinator.pushEvent("cycle_finished", event.result.status);
+              },
+            });
+            return { status: result.status, report: result.report, resumable: result.resumable };
+          } finally {
+            // Sleep settlement can add episodes and revise durables. The run
+            // may have partially settled before failing, so trigger in every
+            // terminal path; a run without work is a cheap no-op.
+            this.vectorMaintainer_?.requestRun("sleep-settled");
+          }
         },
       });
       // #1752: checkpoint validator for legacy repair — uses same memoryDir, lock naming, run lineage, PID check, and shared predicate
@@ -294,6 +315,11 @@ export class AbmindServiceHost {
         requestLedgerDb: db,
         lifecycleWriteOwners: this.config_.lifecycleWriteOwners,
         sleepCoordinator,
+        onDurableStoreSettled: () => {
+          this.vectorMaintainer_?.requestRun("direct-store", {
+            debounceMs: DURABLE_STORE_VECTOR_DEBOUNCE_MS,
+          });
+        },
         buildCommit,
         releaseId,
       });
@@ -308,6 +334,7 @@ export class AbmindServiceHost {
 
       this.state_ = "started";
       logInfo(TAG, `AbmindServiceHost started (${this.config_.mode}, instance=${serverInstanceId})`);
+      this.vectorMaintainer_?.requestRun("daemon-start");
     } catch (err) {
       const interrupted = err instanceof HostShutdownDuringStartError;
       if (!interrupted) logError(TAG, "AbmindServiceHost start failed", err);
@@ -319,6 +346,8 @@ export class AbmindServiceHost {
   /** Release whatever startup acquired and clear every partial reference. */
   private async rollbackStartup(localLease: OwnerLease | null): Promise<void> {
     try { await localLease?.release(); } catch { /* best effort */ }
+    this.vectorMaintainer_?.stop();
+    this.vectorMaintainer_ = null;
     try { this.manager_?.close(); } catch { /* best effort */ }
     this.manager_ = null;
     this.service_ = null;
@@ -341,6 +370,7 @@ export class AbmindServiceHost {
     const svc = this.service_;
     svc?.close();
     this.sleepCoordinator_?.shutdown();
+    this.vectorMaintainer_?.stop();
   }
 
   /**
@@ -377,6 +407,8 @@ export class AbmindServiceHost {
       }
     }
 
+    this.vectorMaintainer_?.stop();
+    this.vectorMaintainer_ = null;
     try {
       this.manager_?.close();
     } catch (err) {

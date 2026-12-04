@@ -61,9 +61,27 @@ export interface AbmindServiceConfig {
    */
   lifecycleWriteOwners?: readonly string[];
   sleepCoordinator?: SleepCoordinator;
+  /**
+   * #1983 — daemon-owned hook after a durable store commits. The request has
+   * already completed under the ledger at this point; maintenance is
+   * best-effort and never changes the store outcome.
+   */
+  onDurableStoreSettled?: () => void;
   /** Build identity from active release metadata (null for source builds). */
   buildCommit?: string | null;
   releaseId?: string | null;
+}
+
+/** Methods whose committed result is a new serving-generation document. */
+const DURABLE_STORE_METHODS: ReadonlySet<AbmindMethod> = new Set([
+  "private.instantStore",
+  "private.lifecycleStore",
+]);
+
+function durableStoreCommitted(result: unknown): boolean {
+  return typeof result === "object"
+    && result !== null
+    && (result as { stored?: unknown }).stored === true;
 }
 
 /**
@@ -109,6 +127,7 @@ export class AbmindService {
   private requestCount_ = 0;
   private startTime = Date.now();
   private readonly sleepCoordinator: SleepCoordinator | null;
+  private readonly onDurableStoreSettled_: (() => void) | null;
   private readonly buildCommit_: string | null;
   private readonly releaseId_: string | null;
   private traceSeq = 0;
@@ -127,6 +146,7 @@ export class AbmindService {
     this.operational = config.operational;
     this.ledger = config.requestLedgerDb ? new AbmindRequestLedger(config.requestLedgerDb) : null;
     this.sleepCoordinator = config.sleepCoordinator ?? null;
+    this.onDurableStoreSettled_ = config.onDurableStoreSettled ?? null;
     this.lifecycleOwners = new Set(config.lifecycleWriteOwners ?? []);
     this.buildCommit_ = config.buildCommit ?? null;
     this.releaseId_ = config.releaseId ?? null;
@@ -178,6 +198,19 @@ export class AbmindService {
     }
     if (mutationRequest) {
       this.traceCompleted(request.requestId, method, request.idempotencyKey, response, Date.now() - startedAt);
+    }
+    // The durable store committed before this hook runs; scheduling vector
+    // upkeep is best-effort and can never change the reported store outcome.
+    if (
+      response.ok
+      && DURABLE_STORE_METHODS.has(method)
+      && durableStoreCommitted(response.result)
+    ) {
+      try {
+        this.onDurableStoreSettled_?.();
+      } catch {
+        // Maintenance scheduling is never part of the store contract.
+      }
     }
     return response;
   }
