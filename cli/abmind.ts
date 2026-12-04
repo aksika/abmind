@@ -125,6 +125,7 @@ const DISPATCH: readonly Entry[] = [
   { name: "actions",         file: "abmind-actions.js",       help: "List or dismiss the owner's open-loop actions" },
   { name: "service",         file: "abmind-service.js",       help: "DEPRECATED — use 'abmind start|stop|restart'" },
   { name: "mcp",             file: "abmind-mcp.js",           help: "Start MCP server (stdio)" },
+  { name: "tools",           file: "abmind-tools.js",         help: "Print canonical memory tool definitions (--json)" },
   { name: "migrate-openclaw", file: "abmind-migrate-openclaw.js", help: "Import OpenClaw session transcripts (.jsonl)" },
   // Kiro CLI hooks (#344)
   { name: "hook-wakeup",       file: "abmind-hook-wakeup.js",       help: "Kiro agentSpawn hook — wake-up context injection" },

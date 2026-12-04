@@ -434,7 +434,7 @@ export function renderOwnedText<T extends { ref: OwnedRecallRef; excerpt: string
       if (room > 0) {
         let excerpt = first.excerpt.slice(0, room);
         while (excerpt.length > 0 && Buffer.byteLength(head + excerpt + tail + "\n", "utf-8") > maxOutputBytes) {
-          excerpt = excerpt.slice(0, Math.max(0, excerpt.length - 256));
+          excerpt = excerpt.slice(0, Math.max(0, excerpt.length - Math.min(64, excerpt.length)));
         }
         if (excerpt.length > 0) {
           lines.push(`${head}${excerpt}${tail}`);

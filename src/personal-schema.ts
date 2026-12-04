@@ -65,6 +65,11 @@ export const PERSONAL_SCHEMA_SQL = `
     classification INTEGER NOT NULL DEFAULT 1,
     encrypted INTEGER NOT NULL DEFAULT 0,
     sealed_format_version INTEGER NOT NULL DEFAULT 0,
+    embedding BLOB,
+    signature BLOB,
+    semantic_revision INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
     emotion_score INTEGER,
     emotion_tags TEXT,
     emotion_context TEXT,
@@ -74,12 +79,7 @@ export const PERSONAL_SCHEMA_SQL = `
     keywords TEXT,
     created_by TEXT,
     edited_by TEXT,
-    edited_at INTEGER,
-    embedding BLOB,
-    signature BLOB,
-    semantic_revision INTEGER NOT NULL DEFAULT 1,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    edited_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_ltm_owner_type ON long_term_memories(user_id, memory_type);
   CREATE INDEX IF NOT EXISTS idx_ltm_owner_current ON long_term_memories(user_id, superseded_by_id);

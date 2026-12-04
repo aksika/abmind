@@ -312,6 +312,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
         client.lifecycle.completeTurn({
           identity,
           purpose: state.purpose,
+          turn: { kind: state.turnKind },
           user: { content: user },
           ...(state.assistantText.trim() !== "" ? { assistant: { content: state.assistantText.trim() } } : {}),
           ...(state.tools.length > 0 ? { tools: state.tools } : {}),

@@ -370,7 +370,9 @@ function schemaShape(db: Database.Database): unknown {
   return {
     tables: tables.map((table) => ({
       name: table.name,
-      sql: (table.sql ?? "").replace(/\s+/g, " ").trim(),
+      // ALTER TABLE appends columns to the stored SQL text; normalize the
+      // whitespace before commas so fresh and upgraded DDL compare by shape.
+      sql: (table.sql ?? "").replace(/\s+/g, " ").replace(/\s+,/g, ",").replace(/\s+\)/g, ")").trim(),
       columns: (db.prepare(`PRAGMA table_info(${quoteIdent(table.name)})`).all() as Array<{
         name: string;
         type: string;

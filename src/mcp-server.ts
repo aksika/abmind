@@ -22,6 +22,21 @@ import { z } from "zod";
 import { AbmindClientError } from "./abmind-client.js";
 import { ABMIND_VERSION, ERROR_MESSAGE_MAX, METHOD_REGISTRY, errorContract, type AbmindMethod } from "./abmind-protocol.js";
 import { redactSecrets } from "./redact-secrets.js";
+import { DIRECT_STORE_MEMORY_TYPES, isDirectStoreMemoryType } from "./mem-types.js";
+import {
+  acceptedEmotionTags,
+  acceptedImportanceFlags,
+  IMPORTANCE_FLAGS,
+  isValidConfidence,
+  isValidEmotionScore,
+  MAX_EMOTION_CONTEXT_CHARS,
+  MAX_EMOTION_TAGS,
+  MAX_KEYWORDS,
+  MAX_KEYWORD_CHARS,
+  MAX_TOPIC_CHARS,
+  normalizeKeywords,
+  normalizeTopic,
+} from "./personal-metadata.js";
 import type { ExecutionIdentity } from "./host-integration/types.js";
 import { OWNED_RECALL_CONTRACT, OWNED_PROFILE_BOUNDS, type OwnedRecallRequest } from "./owned-recall-contract.js";
 import {
@@ -77,11 +92,10 @@ const OPERATION_ID = z.string().min(1).max(128)
 // SDK's protocol machinery before the handler runs.
 
 export const SdkRecallInput = z.object({
-  profile: z.enum(["recall_fast", "recall_normal", "recall_full"]).optional(),
+  profile: z.enum(["recall_normal", "recall_full"]).optional(),
   keywords: z.array(z.string()).optional(),
-  original: z.string().optional(),
+  text: z.string().optional(),
   limit: z.number().optional(),
-  maxClassification: z.number().optional(),
 }).catchall(z.unknown());
 
 const SdkStoreInput = z.object({
@@ -89,6 +103,15 @@ const SdkStoreInput = z.object({
   memoryType: z.string().optional(),
   operationId: z.string().optional(),
   original: z.string().optional(),
+  emotionScore: z.number().optional(),
+  emotionTags: z.array(z.string()).optional(),
+  emotionContext: z.string().optional(),
+  confidence: z.number().optional(),
+  topic: z.string().optional(),
+  keywords: z.array(z.string()).optional(),
+  importance: z.array(z.string()).optional(),
+  classification: z.number().optional(),
+  sealedLabel: z.string().optional(),
 }).catchall(z.unknown());
 
 const SdkEmptyInput = z.object({}).catchall(z.unknown()).optional();
@@ -98,18 +121,28 @@ const SdkEmptyInput = z.object({}).catchall(z.unknown()).optional();
 export const StrictRecallInput = z.object({
   // Omitted by model-shaped callers (the SDK schema marks it optional):
   // deliberate MCP recall defaults to normal precision.
-  profile: z.enum(["recall_fast", "recall_normal", "recall_full"]).default("recall_normal"),
+  profile: z.enum(["recall_normal", "recall_full"]).default("recall_normal"),
   keywords: z.array(z.string().refine(NONBLANK, "keywords must be nonblank")).min(1).max(50),
-  original: z.string().refine(NONBLANK, "original must be nonblank").optional(),
+  text: z.string().refine(NONBLANK, "text must be nonblank").optional(),
   limit: z.number().int().min(1).max(50).optional(),
-  maxClassification: z.number().int().min(0).max(2).optional(),
 }).strict();
 
 const StrictStoreInput = z.object({
-  text: z.string().refine(NONBLANK, "text must be nonblank"),
-  memoryType: z.enum(["fact", "preference", "decision", "event"]),
+  text: z.string().refine(NONBLANK, "text must be nonblank").optional(),
+  memoryType: z.enum(DIRECT_STORE_MEMORY_TYPES as [string, ...string[]]).default("fact"),
   operationId: OPERATION_ID,
   original: z.string().refine(NONBLANK, "original must be nonblank").optional(),
+  emotionScore: z.number().int().min(-5).max(5),
+  emotionTags: z.array(z.string().refine(NONBLANK, "emotionTags must be nonblank"))
+    .max(MAX_EMOTION_TAGS).optional(),
+  emotionContext: z.string().min(1).max(MAX_EMOTION_CONTEXT_CHARS).optional(),
+  confidence: z.number().int().min(1).max(5).default(3),
+  topic: z.string().min(1).max(MAX_TOPIC_CHARS).optional(),
+  keywords: z.array(z.string().refine(NONBLANK, "keywords must be nonblank").max(MAX_KEYWORD_CHARS))
+    .max(MAX_KEYWORDS).optional(),
+  importance: z.array(z.enum(IMPORTANCE_FLAGS as [string, ...string[]])).optional(),
+  classification: z.number().int().min(0).max(3).default(1),
+  sealedLabel: z.string().refine(NONBLANK, "sealedLabel must be nonblank").max(512).optional(),
 }).strict();
 
 const StrictEmptyInput = z.object({}).strict();
@@ -365,7 +398,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<void> {
   const handleRecall = async (raw: unknown): Promise<ToolResult> => {
     const parsed = StrictRecallInput.safeParse(raw);
     if (!parsed.success) return failResult(validationError(parsed.error.issues[0]?.message ?? "invalid memory_recall input"));
-    const { profile, keywords, original, limit, maxClassification } = parsed.data;
+    const { profile, keywords, text, limit } = parsed.data;
     const id = newIdentity();
     // Host capacity never expands profile work: clamp to the profile ceiling.
     const bound = OWNED_PROFILE_BOUNDS[profile];
@@ -379,17 +412,10 @@ export async function startMcpServer(options: McpServerOptions): Promise<void> {
         execution: id.executionId,
       },
       // #1928 M4 — explicit tool: the caller chose deliberate keywords.
-      // Fast also requires the verbatim turn; without one the tool must
-      // select normal or full.
-      ...(profile === "recall_fast" && original !== undefined
-        ? { rawTurn: original }
-        : {
-            query: {
-              ...(original !== undefined ? { text: original } : {}),
-              keywords: [...keywords],
-            },
-          }),
-      ...(maxClassification !== undefined ? { filters: { classificationCeiling: maxClassification } } : {}),
+      query: {
+        ...(text !== undefined ? { text } : {}),
+        keywords: [...keywords],
+      },
       ...(limit !== undefined ? { capacity: { maxItems: Math.min(limit, bound.maxItems) } } : {}),
     };
     const recallSizeError = checkWireSize("private.recall", payload);
@@ -408,16 +434,48 @@ export async function startMcpServer(options: McpServerOptions): Promise<void> {
   const handleStore = async (raw: unknown): Promise<ToolResult> => {
     const parsed = StrictStoreInput.safeParse(raw);
     if (!parsed.success) return failResult(validationError(parsed.error.issues[0]?.message ?? "invalid memory_store input"));
-    const { text, memoryType, operationId, original } = parsed.data;
+    const {
+      text, operationId, original, emotionTags, emotionContext, confidence,
+      topic, keywords, importance, classification, sealedLabel,
+    } = parsed.data;
+    const memoryType = parsed.data.memoryType;
+    if (!isDirectStoreMemoryType(memoryType)) {
+      return errResult(validationError("memoryType is not a direct-store memory type"));
+    }
+    const sealed = classification === 3;
+    if (!sealed && !text) return errResult(validationError("text is required below class 3"));
+    if (sealed && !sealedLabel) return errResult(validationError("class-3 memory_store requires sealedLabel"));
+    const content = sealed ? sealedLabel! : text!;
+    const originalValue = original ?? (sealed ? undefined : content);
+    if (originalValue === undefined || !originalValue.trim()) {
+      return errResult(validationError(sealed
+        ? "class-3 memory_store requires the exact value in original"
+        : "original must be nonblank"));
+    }
+    if (!isValidEmotionScore(parsed.data.emotionScore)) {
+      return errResult(validationError("emotionScore is required and must be an integer from -5 to 5"));
+    }
+    if (!isValidConfidence(confidence)) return errResult(validationError("confidence must be an integer from 1 to 5"));
+    if (sealed && (keywords ?? []).some((keyword) => keyword.includes(originalValue))) {
+      return errResult(validationError("class-3 keywords must not contain the exact value"));
+    }
+    const tagResult = acceptedEmotionTags(emotionTags ?? []);
     const opId = validateOperationId(operationId);
     const key = deriveIdempotencyKey(instanceId, principal, "memory_store", opId);
     const payload = {
       identity: newIdentity(`memory_store:${opId}`),
-      contentEn: text,
-      contentOriginal: original ?? text,
+      contentEn: content,
+      contentOriginal: originalValue,
       memoryType,
-      emotionScore: 0,
-      classification: 1,
+      emotionScore: parsed.data.emotionScore,
+      confidence,
+      classification,
+      ...(tagResult.accepted.length > 0 ? { emotionTags: tagResult.accepted.join(",") } : {}),
+      ...(emotionContext !== undefined ? { emotionContext } : {}),
+      ...(topic !== undefined ? { topic: normalizeTopic(topic) ?? undefined } : {}),
+      ...(keywords !== undefined ? { keywords: normalizeKeywords(keywords) } : {}),
+      ...(importance !== undefined ? { importanceFlags: acceptedImportanceFlags(importance) } : {}),
+      ...(sealedLabel !== undefined ? { sealedLabel } : {}),
     };
     const storeSizeError = checkWireSize("private.lifecycleStore", payload);
     if (storeSizeError) return errResult(validationError(storeSizeError), opId);
@@ -432,7 +490,10 @@ export async function startMcpServer(options: McpServerOptions): Promise<void> {
           retryable: contract.retryable, action: contract.action, stage: "dispatch",
         }, opId);
       }
-      return okResult(receipt, opId);
+      return okResult(
+        tagResult.dropped.length > 0 ? { ...receipt, droppedTags: tagResult.dropped } : receipt,
+        opId,
+      );
     } catch (err) {
       if (err instanceof AbmindClientError) {
         if (err.code === "outcome_unknown") {
@@ -495,12 +556,12 @@ export async function startMcpServer(options: McpServerOptions): Promise<void> {
 
   const TOOL_META: Record<ToolName, { description: string; inputSchema: z.ZodTypeAny; annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean } }> = {
     memory_recall: {
-      description: "Deliberately recall persistent memories by keywords from the configured abmind owner. Always searches; common words still search. Profile defaults to recall_normal; pass recall_fast with the verbatim turn or recall_full for broad coverage. Returns owner context, hits with eligible source/revision refs, and diagnostics. SECRET content never appears.",
+      description: "Deliberately recall persistent memories by keywords from the configured abmind owner. Always searches; common words still search. Profile defaults to recall_normal; pass recall_full for broad coverage. Returns owner context, hits with eligible source/revision refs, and diagnostics. SECRET content never appears.",
       inputSchema: SdkRecallInput,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     memory_store: {
-      description: "Store a fact, preference, decision, or event under the bound principal. Requires a caller-chosen operationId (1-128 chars): repeating the same operationId with the same payload converges; changed input under a reused id conflicts. Returns the actual store receipt.",
+      description: "Store one durable memory under the bound principal with the canonical fields (type, emotion score, tags/context, confidence, topic, keywords, importance, classification). Requires a caller-chosen operationId (1-128 chars): repeating the same operationId with the same payload converges; changed input under a reused id conflicts. Returns the actual store receipt.",
       inputSchema: SdkStoreInput,
       annotations: { idempotentHint: true, openWorldHint: false },
     },

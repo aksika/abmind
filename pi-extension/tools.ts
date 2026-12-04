@@ -13,6 +13,7 @@ import {
   SHARED_TOOL_DEFINITIONS,
   handleMemoryRecallTool,
   handleMemoryStoreTool,
+  handleMemoryCorrectTool,
   handleSecretFindTool,
 } from "../src/host-integration/shared-tools.js";
 
@@ -57,6 +58,11 @@ export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess):
           }
           case "memory_store": {
             const result = await handleMemoryStoreTool(params, { client, identity });
+            text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "memory_correct": {
+            const result = await handleMemoryCorrectTool(params, { client, identity });
             text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
             break;
           }

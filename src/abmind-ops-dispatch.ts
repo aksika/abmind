@@ -15,7 +15,7 @@ import { HostMemoryLifecycle } from "./host-integration/lifecycle.js";
 import type {
   StartSessionInput, PrepareTurnInput, CompleteTurnInput,
   ExplicitStoreInput, CheckpointInput,
-  ObserveToolInput, EndSessionInput,
+  ObserveToolInput, EndSessionInput, CorrectMemoryInput, ReactInput,
 } from "./host-integration/types.js";
 import { validateIdentity } from "./host-integration/identity.js";
 import type { HostSessionStateStore } from "./host-integration/session-state.js";
@@ -225,6 +225,32 @@ export function dispatchLifecycleEndSession(
 ): AbmindMethodMap["private.lifecycleEndSession"]["output"] {
   if (!context) throw new Error("Context required for lifecycle call");
   return new HostMemoryLifecycle(manager, { writerId: context.principalId, failOpen: false, sessionState }).endSession(input);
+}
+
+export function dispatchLifecycleCorrect(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  sessionState: HostSessionStateStore,
+  input: CorrectMemoryInput,
+): AbmindMethodMap["private.lifecycleCorrect"]["output"] {
+  if (!context) throw new Error("Context required for lifecycle call");
+  return new HostMemoryLifecycle(manager, {
+    writerId: context.principalId,
+    failOpen: false,
+    sessionState,
+  }).correct(input);
+}
+
+export function dispatchLifecycleReact(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  input: ReactInput,
+): AbmindMethodMap["private.lifecycleReact"]["output"] {
+  if (!context) throw new Error("Context required for lifecycle call");
+  return new HostMemoryLifecycle(manager, {
+    writerId: context.principalId,
+    failOpen: false,
+  }).react(input);
 }
 
 export async function dispatchLifecycleStore(
@@ -488,6 +514,8 @@ export type OpsHandlerMethod =
   | "private.lifecycleCheckpoint"
   | "private.lifecycleObserveTool"
   | "private.lifecycleEndSession"
+  | "private.lifecycleCorrect"
+  | "private.lifecycleReact"
   | "operational.submitDraft"
   | "operational.listDrafts"
   | "operational.getMemory"
@@ -528,6 +556,8 @@ export const OPS_HANDLERS: {
   "private.lifecycleCheckpoint": (deps, input) => dispatchLifecycleCheckpoint(deps.manager, deps.context, deps.lifecycleOwners, input),
   "private.lifecycleObserveTool": (deps, input) => dispatchLifecycleObserveTool(deps.manager, deps.context, deps.sessionState, input),
   "private.lifecycleEndSession": (deps, input) => dispatchLifecycleEndSession(deps.manager, deps.context, deps.sessionState, input),
+  "private.lifecycleCorrect": (deps, input) => dispatchLifecycleCorrect(deps.manager, deps.context, deps.sessionState, input),
+  "private.lifecycleReact": (deps, input) => dispatchLifecycleReact(deps.manager, deps.context, input),
   "operational.submitDraft": (deps, input) => dispatchOperational(deps.operational!, "operational.submitDraft", input),
   "operational.listDrafts": (deps, input) => dispatchOperational(deps.operational!, "operational.listDrafts", input),
   "operational.getMemory": (deps, input) => dispatchOperational(deps.operational!, "operational.getMemory", input),

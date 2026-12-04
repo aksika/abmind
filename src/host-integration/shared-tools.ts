@@ -13,13 +13,28 @@
 import { randomUUID } from "node:crypto";
 import type { AbmindClient } from "../abmind-client.js";
 import type { InstantStoreResult } from "../mem-types.js";
+import { DIRECT_STORE_MEMORY_TYPES, isDirectStoreMemoryType } from "../mem-types.js";
+import {
+  acceptedEmotionTags,
+  acceptedImportanceFlags,
+  IMPORTANCE_FLAGS,
+  isValidConfidence,
+  isValidEmotionScore,
+  MAX_EMOTION_CONTEXT_CHARS,
+  MAX_EMOTION_TAGS,
+  MAX_KEYWORDS,
+  MAX_KEYWORD_CHARS,
+  MAX_TOPIC_CHARS,
+  normalizeKeywords,
+  normalizeTopic,
+} from "../personal-metadata.js";
 import { OWNED_PROFILE_BOUNDS, OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
 import type { OwnedRecallPacket, OwnedRecallProfile } from "../owned-recall-contract.js";
 import type { SealedSecretRefV1 } from "../sealed-secret-service.js";
 import type { ExecutionIdentity } from "./types.js";
 import { NON_PRIMARY_ORIGINS } from "./types.js";
 
-export type SharedToolName = "memory_recall" | "memory_store" | "secret_find";
+export type SharedToolName = "memory_recall" | "memory_store" | "memory_correct" | "secret_find";
 
 export interface SharedToolDefinition {
   readonly name: SharedToolName;
@@ -44,10 +59,17 @@ export const MEMORY_RECALL_TOOL: SharedToolDefinition = {
   inputSchema: {
     type: "object",
     additionalProperties: false,
-    required: ["query"],
+    required: ["keywords"],
     properties: {
-      query: { type: "string", minLength: 1, description: "What to recall, verbatim." },
-      profile: { type: "string", enum: ["recall_fast", "recall_normal", "recall_full"] },
+      keywords: {
+        type: "array",
+        minItems: 1,
+        maxItems: 50,
+        items: { type: "string", minLength: 1 },
+        description: "Discrete search keywords, in the owner's words.",
+      },
+      text: { type: "string", minLength: 1, description: "Optional verbatim anchor." },
+      profile: { type: "string", enum: ["recall_normal", "recall_full"] },
       limit: { type: "integer", minimum: 1, maximum: 50 },
     },
   },
@@ -59,16 +81,65 @@ export const MEMORY_STORE_TOOL: SharedToolDefinition = {
   inputSchema: {
     type: "object",
     additionalProperties: false,
-    required: ["text"],
+    required: ["emotionScore"],
     properties: {
-      text: { type: "string", minLength: 1 },
-      original: { type: "string", minLength: 1 },
+      text: { type: "string", minLength: 1, description: "English memory text; required below class 3." },
+      original: { type: "string", minLength: 1, description: "The owner's original wording; defaults to text." },
       memoryType: {
         type: "string",
-        enum: ["fact", "decision", "preference", "event", "lesson", "feedback", "story", "secret"],
+        enum: [...DIRECT_STORE_MEMORY_TYPES],
+        description: "One registry type that permits direct stores.",
+      },
+      emotionScore: {
+        type: "integer",
+        minimum: -5,
+        maximum: 5,
+        description: "Emotional charge; required. 0 is neutral, never unknown.",
+      },
+      emotionTags: {
+        type: "array",
+        maxItems: MAX_EMOTION_TAGS,
+        items: { type: "string" },
+        description: "Emotion vocabulary tags. Unknown tags are dropped and reported.",
+      },
+      emotionContext: { type: "string", maxLength: MAX_EMOTION_CONTEXT_CHARS },
+      confidence: {
+        type: "integer",
+        minimum: 1,
+        maximum: 5,
+        description: "Certainty of the claim; defaults to 3.",
+      },
+      topic: { type: "string", maxLength: MAX_TOPIC_CHARS, description: "Lower-case claim topic." },
+      keywords: {
+        type: "array",
+        maxItems: MAX_KEYWORDS,
+        items: { type: "string", maxLength: MAX_KEYWORD_CHARS },
+        description: "Retrieval keywords. Class 3: non-sensitive and never containing the value.",
+      },
+      importance: {
+        type: "array",
+        items: { type: "string", enum: [...IMPORTANCE_FLAGS] },
+        description: "Salience flags.",
       },
       classification: { type: "integer", minimum: 0, maximum: 3 },
       sealedLabel: { type: "string", minLength: 1, description: "Required for class 3: the label shown to the model." },
+    },
+  },
+};
+
+export const MEMORY_CORRECT_TOOL: SharedToolDefinition = {
+  name: "memory_correct",
+  description: "Correct, scope or close one durable memory. Applied when the owner's turn completes; returns pending until then.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["ref", "action"],
+    properties: {
+      ref: { type: "string", minLength: 1, description: "A durable recall ref from this session." },
+      action: { type: "string", enum: ["correct", "scope", "close"] },
+      text: { type: "string", minLength: 1, maxLength: 1000, description: "One-line corrected text for action=correct." },
+      scope: { type: "object", description: "Applicability scope for action=scope." },
+      outcome: { type: "string", minLength: 1, maxLength: 1000, description: "Optional close outcome, stored as a separate event." },
     },
   },
 };
@@ -90,12 +161,9 @@ export const SECRET_FIND_TOOL: SharedToolDefinition = {
 export const SHARED_TOOL_DEFINITIONS: readonly SharedToolDefinition[] = [
   MEMORY_RECALL_TOOL,
   MEMORY_STORE_TOOL,
+  MEMORY_CORRECT_TOOL,
   SECRET_FIND_TOOL,
 ];
-
-const MEMORY_TYPES: ReadonlySet<string> = new Set([
-  "fact", "decision", "preference", "event", "lesson", "feedback", "story", "secret",
-]);
 
 function isMainOrigin(identity: ExecutionIdentity): boolean {
   return !NON_PRIMARY_ORIGINS.has(identity.origin);
@@ -138,14 +206,19 @@ export async function handleMemoryRecallTool(
   input: Record<string, unknown>,
   context: SharedToolContext,
 ): Promise<SharedToolResult<OwnedRecallPacket>> {
-  const query = stringField(input, "query", 16_384);
-  if (query === null) return error("validation_error", "query must be a non-empty string within 16 KiB");
+  const rawKeywords = input["keywords"];
+  if (!Array.isArray(rawKeywords) || rawKeywords.length < 1 || rawKeywords.length > 50
+    || rawKeywords.some((keyword) => typeof keyword !== "string" || !keyword.trim() || keyword.length > 4096)) {
+    return error("validation_error", "keywords must be 1-50 non-blank strings");
+  }
+  const keywords = rawKeywords.map((keyword) => (keyword as string).trim());
+  const text = input["text"] === undefined ? undefined : stringField(input, "text", 16_384);
+  if (input["text"] !== undefined && text === null) {
+    return error("validation_error", "text must be a non-empty string within 16 KiB");
+  }
   const requestedProfile = input["profile"];
-  if (requestedProfile !== undefined
-    && requestedProfile !== "recall_fast"
-    && requestedProfile !== "recall_normal"
-    && requestedProfile !== "recall_full") {
-    return error("validation_error", "profile must be recall_fast, recall_normal, or recall_full");
+  if (requestedProfile !== undefined && requestedProfile !== "recall_normal" && requestedProfile !== "recall_full") {
+    return error("validation_error", "profile must be recall_normal or recall_full");
   }
   const profile: OwnedRecallProfile = requestedProfile ?? "recall_normal";
   const limit = boundedLimit(input, 50);
@@ -158,9 +231,10 @@ export async function handleMemoryRecallTool(
       // Explicit tool: never Dreamy-eligible.
       intent: "explicit",
       identity: ownedIdentity(context.identity),
-      ...(profile === "recall_fast"
-        ? { rawTurn: query }
-        : { query: { text: query } }),
+      query: {
+        keywords,
+        ...(text !== null && text !== undefined ? { text } : {}),
+      },
       ...(limit !== undefined
         ? { capacity: { maxItems: Math.min(limit, bound.maxItems) } }
         : {}),
@@ -175,41 +249,138 @@ export async function handleMemoryStoreTool(
   input: Record<string, unknown>,
   context: SharedToolContext,
 ): Promise<SharedToolResult<InstantStoreResult>> {
-  const text = stringField(input, "text", 32_768);
-  if (text === null) return error("validation_error", "text must be a non-empty string within 32 KiB");
-  const original = input["original"] === undefined ? text : stringField(input, "original", 32_768);
-  if (original === null) return error("validation_error", "original must be a non-empty string within 32 KiB");
-  const memoryType = input["memoryType"] === undefined ? "fact" : input["memoryType"];
-  if (typeof memoryType !== "string" || !MEMORY_TYPES.has(memoryType)) {
-    return error("validation_error", "memoryType is not a supported memory type");
-  }
   const classification = input["classification"] === undefined ? 1 : input["classification"];
   if (typeof classification !== "number" || !Number.isSafeInteger(classification) || classification < 0 || classification > 3) {
     return error("validation_error", "classification must be 0-3");
   }
-  // #1968: refuse early with a tool-shaped error; lifecycle.store repeats
-  // the class-3 origin rule owner-side so the RPC cannot bypass it.
-  if (classification === 3 && !isMainOrigin(context.identity)) {
+  const sealed = classification === 3;
+  if (sealed && !isMainOrigin(context.identity)) {
     return error("unauthorized", "class-3 memory_store is main-origin only");
+  }
+  const text = input["text"] === undefined ? undefined : stringField(input, "text", 32_768);
+  if (input["text"] !== undefined && text === null) {
+    return error("validation_error", "text must be a non-empty string within 32 KiB");
   }
   const sealedLabel = input["sealedLabel"] === undefined ? undefined : stringField(input, "sealedLabel", 512);
   if (input["sealedLabel"] !== undefined && sealedLabel === null) {
     return error("validation_error", "sealedLabel must be a non-empty string within 512 chars");
   }
-  if (classification === 3 && !sealedLabel) {
-    return error("validation_error", "class-3 memory_store requires sealedLabel");
+  if (sealed && !sealedLabel) return error("validation_error", "class-3 memory_store requires sealedLabel");
+  if (!sealed && !text) return error("validation_error", "text is required below class 3");
+  const content = sealed ? sealedLabel! : text!;
+  const original = input["original"] === undefined
+    ? (sealed ? null : content)
+    : stringField(input, "original", 32_768);
+  if (original === null) {
+    return error("validation_error", sealed
+      ? "class-3 memory_store requires the exact value in original"
+      : "original must be a non-empty string within 32 KiB");
+  }
+  const memoryType = input["memoryType"] === undefined ? "fact" : input["memoryType"];
+  if (typeof memoryType !== "string" || !isDirectStoreMemoryType(memoryType)) {
+    return error("validation_error", "memoryType is not a direct-store memory type");
+  }
+  if (!isValidEmotionScore(input["emotionScore"])) {
+    return error("validation_error", "emotionScore is required and must be an integer from -5 to 5");
+  }
+  const rawTags = input["emotionTags"];
+  if (rawTags !== undefined && (!Array.isArray(rawTags) || rawTags.length > MAX_EMOTION_TAGS
+    || rawTags.some((tag) => typeof tag !== "string"))) {
+    return error("validation_error", `emotionTags must be an array of at most ${MAX_EMOTION_TAGS} strings`);
+  }
+  const tagResult = acceptedEmotionTags((rawTags as string[] | undefined) ?? []);
+  const rawContext = input["emotionContext"];
+  if (rawContext !== undefined && (typeof rawContext !== "string" || rawContext.length > MAX_EMOTION_CONTEXT_CHARS)) {
+    return error("validation_error", `emotionContext must be a string within ${MAX_EMOTION_CONTEXT_CHARS} chars`);
+  }
+  const confidence = input["confidence"] === undefined ? 3 : input["confidence"];
+  if (!isValidConfidence(confidence)) return error("validation_error", "confidence must be an integer from 1 to 5");
+  const rawTopic = input["topic"];
+  if (rawTopic !== undefined && (typeof rawTopic !== "string" || rawTopic.length > MAX_TOPIC_CHARS)) {
+    return error("validation_error", `topic must be a string within ${MAX_TOPIC_CHARS} chars`);
+  }
+  const keywords = input["keywords"];
+  if (keywords !== undefined) {
+    if (!Array.isArray(keywords) || keywords.length > MAX_KEYWORDS
+      || keywords.some((keyword) => typeof keyword !== "string" || !keyword.trim() || keyword.length > MAX_KEYWORD_CHARS)) {
+      return error("validation_error", `keywords must be at most ${MAX_KEYWORDS} non-blank strings within ${MAX_KEYWORD_CHARS} chars`);
+    }
+    if (sealed && (keywords as string[]).some((keyword) => keyword.includes(original))) {
+      return error("validation_error", "class-3 keywords must not contain the exact value");
+    }
+  }
+  const importance = input["importance"];
+  if (importance !== undefined) {
+    if (!Array.isArray(importance) || importance.length > IMPORTANCE_FLAGS.length
+      || importance.some((flag) => typeof flag !== "string" || !IMPORTANCE_FLAGS.includes(flag))) {
+      return error("validation_error", "importance must contain only documented flags");
+    }
   }
   try {
     const stored = await context.client.lifecycle.store({
       identity: context.identity,
-      contentEn: text,
+      contentEn: content,
       contentOriginal: original,
-      memoryType: memoryType as "fact" | "decision" | "preference" | "event" | "lesson" | "feedback" | "story" | "secret",
-      emotionScore: 0,
+      memoryType,
+      emotionScore: input["emotionScore"] as number,
+      confidence,
       classification,
-      ...(sealedLabel !== null && sealedLabel !== undefined ? { sealedLabel } : {}),
+      ...(tagResult.accepted.length > 0 ? { emotionTags: tagResult.accepted.join(",") } : {}),
+      ...(typeof rawContext === "string" && rawContext.trim() ? { emotionContext: rawContext.trim() } : {}),
+      ...(rawTopic !== undefined ? { topic: normalizeTopic(rawTopic) ?? undefined } : {}),
+      ...(keywords !== undefined ? { keywords: normalizeKeywords(keywords as string[]) } : {}),
+      ...(importance !== undefined ? { importanceFlags: acceptedImportanceFlags(importance as string[]) } : {}),
+      ...(sealedLabel ? { sealedLabel } : {}),
     });
+    if (stored.stored && tagResult.dropped.length > 0) {
+      return { ok: true, result: { ...stored, droppedTags: tagResult.dropped } };
+    }
     return { ok: true, result: stored };
+  } catch (err) {
+    return error("unavailable", err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function handleMemoryCorrectTool(
+  input: Record<string, unknown>,
+  context: SharedToolContext,
+): Promise<SharedToolResult<import("./types.js").CorrectMemoryResult>> {
+  const ref = stringField(input, "ref", 1024);
+  if (ref === null) return error("validation_error", "ref must be a durable recall ref");
+  const action = input["action"];
+  if (action !== "correct" && action !== "scope" && action !== "close") {
+    return error("validation_error", "action must be correct, scope, or close");
+  }
+  const text = input["text"] === undefined ? undefined : stringField(input, "text", 1000);
+  if (input["text"] !== undefined && (text === null || text!.includes("\n") || text!.includes("\r"))) {
+    return error("validation_error", "text must be one non-empty line within 1000 chars");
+  }
+  if (action === "correct" && !text) return error("validation_error", "correct requires text");
+  const scope = input["scope"];
+  if (action === "scope") {
+    if (typeof scope !== "object" || scope === null || Array.isArray(scope)) {
+      return error("validation_error", "scope requires an applicability scope object");
+    }
+  } else if (scope !== undefined) {
+    return error("validation_error", "scope is only valid for action=scope");
+  }
+  const outcome = input["outcome"] === undefined ? undefined : stringField(input, "outcome", 1000);
+  if (input["outcome"] !== undefined && outcome === null) {
+    return error("validation_error", "outcome must be a non-empty string within 1000 chars");
+  }
+  if (action !== "close" && outcome !== undefined) {
+    return error("validation_error", "outcome is only valid for action=close");
+  }
+  try {
+    const result = await context.client.lifecycle.correct({
+      identity: context.identity,
+      ref,
+      action,
+      ...(text !== null && text !== undefined ? { text } : {}),
+      ...(scope !== undefined ? { scope: scope as Record<string, unknown> } : {}),
+      ...(outcome !== null && outcome !== undefined ? { outcome } : {}),
+    });
+    return { ok: true, result };
   } catch (err) {
     return error("unavailable", err instanceof Error ? err.message : String(err));
   }

@@ -36,6 +36,19 @@ import type { WriteReceipt, ReceiptDisposition } from "./receipts.js";
 import { writeReceipts, readReceipts } from "./receipts.js";
 import { AGENT_NOTES_BUDGET_BYTES } from "../core-composition.js";
 import { isDurableTypeAllowedForPurpose } from "./session-classification.js";
+import { SLEEP_EXTRACTION_MEMORY_TYPES } from "../mem-types.js";
+import {
+  acceptedEmotionTags,
+  acceptedImportanceFlags,
+  isValidConfidence,
+  isValidEmotionScore,
+  MAX_EMOTION_CONTEXT_CHARS,
+  MAX_KEYWORDS,
+  MAX_KEYWORD_CHARS,
+  MAX_TOPIC_CHARS,
+  normalizeKeywords,
+  normalizeTopic,
+} from "../personal-metadata.js";
 
 const TAG = "sleep-proposals";
 
@@ -45,6 +58,7 @@ const TAG = "sleep-proposals";
  *  A runtime response naming them rejects as unknown (see verbToOp). */
 export type ProposalOp =
   | "store" | "decline"
+  | "score"
   | "observe"
   | "knowledge_add" | "knowledge_remove" | "knowledge_update"
   | "question_correct" | "question_close"
@@ -113,7 +127,11 @@ export const MAX_PROPOSE_TEXT_CHARS = 1000;
 export const MAX_REASON_CHARS = 200;
 export const MAX_KNOWLEDGE_ENTRY_CHARS = 2000;
 
-export const STORE_TYPES: ReadonlySet<string> = new Set(["fact", "decision", "preference", "event", "lesson"]);
+/** #1980: sleep-extraction types come from the one registry; observation is
+ *  REM-only and never a PROPOSE_STORE type. */
+export const STORE_TYPES: ReadonlySet<string> = new Set(
+  SLEEP_EXTRACTION_MEMORY_TYPES.filter((type) => type !== "observation"),
+);
 export const KNOWLEDGE_FILES: ReadonlySet<string> = new Set(["agent_notes.md", "user_profile.md", "core_facts.md"]);
 
 /** Upper bound on how much of one knowledge file the retro-derive snapshot
@@ -137,6 +155,7 @@ export function boundKnowledgeSnapshot(content: string): string {
  *  D4: retro-derive keeps knowledge_* only; deleted steps are gone. */
 export const STEP_PROPOSAL_OPS: Readonly<Record<string, readonly ProposalOp[]>> = {
   "extract-memories": ["store", "decline"],
+  "score-memories": ["score"],
   "contradiction-and-graph": ["question_correct", "question_close"],
   "retro-derive": ["knowledge_add", "knowledge_remove", "knowledge_update"],
   "rem-synthesis": ["observe"],
@@ -224,7 +243,7 @@ export function readKnowledgeVersion(memoryDir: string, basename: string): { has
 
 // ── Line parsing ────────────────────────────────────────────────────────────
 
-const VERB_RE = /^(PROPOSE_STORE|DECLINE|CONTRADICT|RELATION|PROMOTE|RETRO_INVALIDATE|TOPIC|MERGE_KEEP|EMOTION_CONTEXT|TRANSLATION_FIX|RELEVANCE|OBSERVE|KNOWLEDGE_ADD|KNOWLEDGE_REMOVE|KNOWLEDGE_UPDATE|QUESTION_CORRECT|QUESTION_CLOSE|LOOP_OPEN|LOOP_ELIGIBLE|LOOP_RESOLVE|LOOP_DISMISS|LOOP_SUPERSEDE)\b/;
+const VERB_RE = /^(PROPOSE_STORE|DECLINE|SCORE_MEMORY|CONTRADICT|RELATION|PROMOTE|RETRO_INVALIDATE|TOPIC|MERGE_KEEP|EMOTION_CONTEXT|TRANSLATION_FIX|RELEVANCE|OBSERVE|KNOWLEDGE_ADD|KNOWLEDGE_REMOVE|KNOWLEDGE_UPDATE|QUESTION_CORRECT|QUESTION_CLOSE|LOOP_OPEN|LOOP_ELIGIBLE|LOOP_RESOLVE|LOOP_DISMISS|LOOP_SUPERSEDE)\b/;
 const ARG_RE = /([A-Za-z_][A-Za-z0-9_]*)=("(?:[^"\\]|\\.)*"|\S+)/g;
 
 function parseArgValue(raw: string): string | null {
@@ -762,6 +781,70 @@ async function applyParsed(
   const store = new PrivateMemoryMutationStore(db, sleepData.getOwnerSnapshot());
 
   switch (op) {
+    case "score": {
+      const memoryId = parseIntArg(args, "id");
+      if (memoryId === null || !snapshot.shown.has(memoryId)) {
+        return { disposition: "rejected", reason: "unknown or unshown durable", ...(memoryId !== null ? { memoryId } : {}) };
+      }
+      const expectedRevision = snapshot.shown.get(memoryId);
+      if (expectedRevision === undefined) return { disposition: "rejected", reason: "durable was not shown", memoryId };
+      const emotionRaw = args.get("emotion");
+      const emotionScore = emotionRaw !== undefined && /^-?\d+$/.test(emotionRaw) ? Number(emotionRaw) : Number.NaN;
+      if (!isValidEmotionScore(emotionScore)) {
+        return { disposition: "rejected", reason: "emotion must be an integer from -5 to 5", memoryId };
+      }
+      const tagRaw = args.get("tags");
+      if (tagRaw !== undefined && tagRaw.length > 256) {
+        return { disposition: "rejected", reason: "tags over budget", memoryId };
+      }
+      const contextRaw = boundedArg(args, "context", MAX_EMOTION_CONTEXT_CHARS, false);
+      if (contextRaw === null) return { disposition: "rejected", reason: "context over budget", memoryId };
+      const confidenceRaw = args.get("confidence");
+      const confidence = confidenceRaw === undefined ? undefined : (/^\d+$/.test(confidenceRaw) ? Number(confidenceRaw) : Number.NaN);
+      if (confidence !== undefined && !isValidConfidence(confidence)) {
+        return { disposition: "rejected", reason: "confidence must be an integer from 1 to 5", memoryId };
+      }
+      const topicRaw = boundedArg(args, "topic", MAX_TOPIC_CHARS, false);
+      if (topicRaw === null) return { disposition: "rejected", reason: "topic over budget", memoryId };
+      const keywordsRaw = args.get("keywords");
+      if (keywordsRaw !== undefined && keywordsRaw.length > MAX_KEYWORDS * (MAX_KEYWORD_CHARS + 1)) {
+        return { disposition: "rejected", reason: "keywords over budget", memoryId };
+      }
+      const importanceRaw = args.get("importance");
+      const existing = db.prepare(
+        `SELECT revision, emotion_score, classification, superseded_by_id, valid_to
+         FROM long_term_memories WHERE id = ? AND user_id = ?`,
+      ).get(memoryId, snapshot.principal) as
+        | { revision: number; emotion_score: number | null; classification: number; superseded_by_id: number | null; valid_to: string | null }
+        | undefined;
+      if (!existing || existing.revision !== expectedRevision
+        || existing.classification > 2 || existing.superseded_by_id !== null || existing.valid_to !== null) {
+        return { disposition: "rejected", reason: "durable is no longer eligible", memoryId };
+      }
+      if (existing.emotion_score !== null) {
+        return { disposition: "declined", reason: "durable already has an emotion score", memoryId };
+      }
+      try {
+        store.fillPersonalDurableMetadata({
+          userId: snapshot.principal,
+          memoryId,
+          expectedRevision,
+          metadata: {
+            emotionScore,
+            emotionTags: tagRaw !== undefined ? acceptedEmotionTags(tagRaw.split(",")).accepted : undefined,
+            ...(contextRaw !== undefined ? { emotionContext: contextRaw } : {}),
+            ...(confidence !== undefined ? { confidence } : {}),
+            ...(topicRaw !== undefined ? { topic: normalizeTopic(topicRaw) ?? undefined } : {}),
+            ...(keywordsRaw !== undefined ? { keywords: normalizeKeywords(keywordsRaw.split(",")) } : {}),
+            ...(importanceRaw !== undefined ? { importanceFlags: acceptedImportanceFlags(importanceRaw.split(",")) } : {}),
+          },
+        });
+        return { disposition: "accepted", reason: "metadata filled", memoryId };
+      } catch (err) {
+        return { disposition: "rejected", reason: `score refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, memoryId };
+      }
+    }
+
     case "store":
     case "observe": {
       const isObserve = op === "observe";
@@ -776,7 +859,7 @@ async function applyParsed(
       if (!isObserve && (type === undefined || !STORE_TYPES.has(type))) {
         return { disposition: "rejected", reason: "unknown memory type", ...(srcmsg !== null ? { source: srcmsg } : {}) };
       }
-      const memType = (isObserve ? "observation" : type) as "fact" | "decision" | "preference" | "event" | "lesson" | "observation";
+      const memType = (isObserve ? "observation" : type) as import("../mem-types.js").MemoryType;
       // #1967: a work-purpose source yields only technical decisions and
       // lessons. Declined (not rejected) so the source still settles.
       if (srcmsg !== null && snapshot.workSources.has(srcmsg) && !isDurableTypeAllowedForPurpose("work", memType)) {
@@ -786,6 +869,55 @@ async function applyParsed(
       if (text === null || text === undefined) return { disposition: "rejected", reason: "text missing or over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
       const originalRaw = boundedArg(args, "original", MAX_PROPOSE_TEXT_CHARS, false);
       if (originalRaw === null) return { disposition: "rejected", reason: "original over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      const isWorkSource = srcmsg !== null && snapshot.workSources.has(srcmsg);
+      let sourceRole: string | null = null;
+      if (srcmsg !== null) {
+        try {
+          const row = db.prepare("SELECT role FROM messages WHERE id = ? AND user_id = ?")
+            .get(srcmsg, snapshot.principal) as { role: string } | undefined;
+          sourceRole = row?.role ?? null;
+        } catch {
+          sourceRole = null;
+        }
+      }
+      if (!isObserve && memType === "goal" && (isWorkSource || sourceRole !== "user")) {
+        return { disposition: "declined", reason: "goal extraction requires an owner statement", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      }
+      const emotionRaw = args.get("emotion");
+      if (!isObserve && !isWorkSource && emotionRaw === undefined) {
+        return { disposition: "rejected", reason: "conversation-source store requires emotion", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      }
+      let emotionScore: number | undefined;
+      if (!isObserve && !isWorkSource && emotionRaw !== undefined) {
+        const parsedEmotion = /^-?\d+$/.test(emotionRaw) ? Number(emotionRaw) : Number.NaN;
+        if (!isValidEmotionScore(parsedEmotion)) {
+          return { disposition: "rejected", reason: "emotion must be an integer from -5 to 5", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+        }
+        emotionScore = parsedEmotion;
+      }
+      const tagRaw = args.get("tags");
+      if (!isObserve && !isWorkSource && tagRaw !== undefined && tagRaw.length > 256) {
+        return { disposition: "rejected", reason: "tags over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      }
+      const tagResult = !isObserve && !isWorkSource
+        ? acceptedEmotionTags((tagRaw ?? "").split(","))
+        : { accepted: [], dropped: [] };
+      const contextRaw = boundedArg(args, "context", MAX_EMOTION_CONTEXT_CHARS, false);
+      if (contextRaw === null) return { disposition: "rejected", reason: "context over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      const confidenceRaw = args.get("confidence");
+      const confidence = confidenceRaw === undefined ? 3 : (/^\d+$/.test(confidenceRaw) ? Number(confidenceRaw) : Number.NaN);
+      if (!isValidConfidence(confidence)) {
+        return { disposition: "rejected", reason: "confidence must be an integer from 1 to 5", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      }
+      const topicRaw = boundedArg(args, "topic", MAX_TOPIC_CHARS, false);
+      if (topicRaw === null) return { disposition: "rejected", reason: "topic over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      const keywordsRaw = args.get("keywords");
+      const keywords = keywordsRaw === undefined ? [] : normalizeKeywords(keywordsRaw.split(","));
+      if (keywordsRaw !== undefined && keywordsRaw.length > MAX_KEYWORDS * (MAX_KEYWORD_CHARS + 1)) {
+        return { disposition: "rejected", reason: "keywords over budget", ...(srcmsg !== null ? { source: srcmsg } : {}) };
+      }
+      const importanceRaw = args.get("importance");
+      const importanceFlags = importanceRaw === undefined ? [] : acceptedImportanceFlags(importanceRaw.split(","));
       // C8: optional step-04 graph proposals. Invalid graph values (bad
       // separators, unknown labels, over budget) drop edges without failing the
       // store; a structurally malformed proposal line is still rejected.
@@ -800,7 +932,13 @@ async function applyParsed(
           contentEn: text,
           contentOriginal: originalRaw ?? text,
           memoryType: memType,
-          emotionScore: 0,
+          emotionScore: emotionScore ?? null,
+          ...(tagResult.accepted.length > 0 ? { emotionTags: tagResult.accepted.join(",") } : {}),
+          ...(!isObserve && !isWorkSource && contextRaw ? { emotionContext: contextRaw } : {}),
+          confidence,
+          ...(topicRaw ? { topic: normalizeTopic(topicRaw) ?? undefined } : {}),
+          ...(keywords.length > 0 ? { keywords } : {}),
+          ...(importanceFlags.length > 0 ? { importanceFlags } : {}),
           ...(sourceIds !== undefined ? { sourceMessageIds: sourceIds } : {}),
           ...(isObserve ? { trust: 2, credibility: 4 } : {}),
           // Observe (REM synthesis) carries no proposal graph.
@@ -1093,6 +1231,7 @@ function verbToOp(verb: string): ProposalOp | null {
   switch (verb) {
     case "PROPOSE_STORE": return "store";
     case "DECLINE": return "decline";
+    case "SCORE_MEMORY": return "score";
     // #1937 D2/D4: deleted ops (CONTRADICT, RELATION, PROMOTE,
     // RETRO_INVALIDATE, TOPIC, MERGE_KEEP, EMOTION_CONTEXT, TRANSLATION_FIX,
     // RELEVANCE) map to null so a runtime response naming them rejects as

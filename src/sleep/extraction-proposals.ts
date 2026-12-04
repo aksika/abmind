@@ -87,12 +87,14 @@ function offerSection(batch: readonly OfferedMessage[]): string {
 
 const EXTRACTION_RULES = `You are working PROPOSAL-ONLY: no store/edit tools exist in this turn.
 For every offered message id [src=N], answer with at least one of:
-- PROPOSE_STORE srcmsg=N type=<fact|decision|preference|event|lesson> text="<one durable fact in English>" [entities="<Name1;Name2>"] [relations="<Name1|knows|Name2;Name1|works-at|Name3>"]
+- PROPOSE_STORE srcmsg=N type=<fact|decision|preference|event|lesson|goal> text="<one durable fact in English>" [emotion=<-5..5>] [tags="<tag1,tag2>"] [context="<why it was emotional>"] [confidence=<1..5>] [topic="<lower-case topic>"] [keywords="<keyword1,keyword2>"] [importance="<core,decision,...>"] [entities="<Name1;Name2>"] [relations="<Name1|knows|Name2;Name1|works-at|Name3>"]
   (repeat for each distinct durable fact; 1-3 per message is normal)
+  Conversation sources require emotion for every store. Tags are emotion vocabulary words, at most 5.
+  Goal may be proposed only from an owner message, never from work sources or agent text.
   Entities/relations are optional: name only people/places/orgs stated in the fact, at most 8 each.
   Relation labels come from a fixed vocabulary (related, knows, works-at, lives-in, located-in, member-of, part-of, uses, likes, prefers, friend-of, family-of); unknown labels become related.
 - DECLINE srcmsg=N reason="<why this message holds no durable memory>"
-Work-purpose sources ([purpose=work]) may only PROPOSE_STORE type=decision or type=lesson (durable technical decisions and lessons); never personal facts, preferences, emotions, or dream-question material from them. DECLINE what does not qualify.
+Work-purpose sources ([purpose=work]) may only PROPOSE_STORE type=decision or type=lesson (durable technical decisions and lessons); never personal facts, preferences, emotions, or dream-question material from them. Store no emotion for work sources. DECLINE what does not qualify.
 Do NOT store: agent output the user rejected, dismissed, or corrected; transient chatter.
 Do not invent source ids. Do not invent entities or relations not stated in the fact. Do not output any other tool call.`;
 

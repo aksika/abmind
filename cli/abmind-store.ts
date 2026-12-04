@@ -15,7 +15,15 @@ import { appendFileSync } from "node:fs";
 import { runCli } from "../src/cli-runner.js";
 import type { FlagSpec } from "../src/cli-flags.js";
 import { parseFlags } from "../src/cli-flags.js";
-import type { InstantStoreParams } from "../src/mem-types.js";
+import { DIRECT_STORE_MEMORY_TYPES, isDirectStoreMemoryType, type InstantStoreParams } from "../src/mem-types.js";
+import {
+  acceptedEmotionTags,
+  acceptedImportanceFlags,
+  isValidConfidence,
+  isValidEmotionScore,
+  normalizeKeywords,
+  normalizeTopic,
+} from "../src/personal-metadata.js";
 import { abmindHome } from "../src/mem-paths.js";
 
 // --- Flag spec (shared via cli-flags) ---
@@ -29,6 +37,8 @@ export const STORE_FLAGS: readonly FlagSpec[] = [
   { name: "emotion-context", type: "string" },
   { name: "user-id", type: "string", aliases: ["--chat-id"] },
   { name: "keyword", type: "string", aliases: ["--tags"] },
+  { name: "keywords", type: "string" },
+  { name: "importance", type: "string" },
   { name: "confidence", type: "number" },
   { name: "topic", type: "string" },
   { name: "source-ids", type: "string" },
@@ -36,9 +46,6 @@ export const STORE_FLAGS: readonly FlagSpec[] = [
   { name: "classification", type: "number" },
   { name: "sealed-label", type: "string" },
   { name: "sealed-keyword", type: "string" },
-  { name: "trust", type: "number" },
-  { name: "integrity", type: "number" },
-  { name: "credibility", type: "number" },
   { name: "delete-ids", type: "string" },
 ];
 
@@ -53,6 +60,8 @@ export type RawArgs = {
   emotionContext?: string;
   userId?: string;
   keyword?: string;
+  keywords?: string;
+  importance?: string;
   confidence?: string;
   sourceMessageIds?: string;
   source?: string;
@@ -60,9 +69,6 @@ export type RawArgs = {
   classification?: string;
   sealedLabel?: string;
   sealedKeyword?: string;
-  trust?: string;
-  integrity?: string;
-  credibility?: string;
   deleteIds?: string;
 };
 
@@ -78,6 +84,8 @@ function toRaw(f: Record<string, string | number | boolean | undefined>): RawArg
     emotionContext: s("emotion-context"),
     userId: s("user-id"),
     keyword: s("keyword"),
+    keywords: s("keywords"),
+    importance: s("importance"),
     confidence: s("confidence"),
     sourceMessageIds: s("source-ids"),
     source: s("source"),
@@ -85,9 +93,6 @@ function toRaw(f: Record<string, string | number | boolean | undefined>): RawArg
     classification: s("classification"),
     sealedLabel: s("sealed-label"),
     sealedKeyword: s("sealed-keyword"),
-    trust: s("trust"),
-    integrity: s("integrity"),
-    credibility: s("credibility"),
     deleteIds: s("delete-ids"),
   };
 }
@@ -107,15 +112,23 @@ export function validateArgs(raw: RawArgs): { ok: true; params: InstantStorePara
   if (raw.emotionScore === undefined) return { ok: false, error: "emotion-score is required" };
   if (!raw.userId) return { ok: false, error: "user-id is required" };
 
-  const validTypes = new Set(["fact", "decision", "preference", "event", "secret"]);
-  if (!validTypes.has(raw.memoryType)) return { ok: false, error: "invalid memory_type" };
+  if (!isDirectStoreMemoryType(raw.memoryType)) return { ok: false, error: "invalid memory_type" };
 
-  // Source presets: --source internet → trust=0, classification=0
-  //                 --source private  → trust=0, classification=2
-  let presetTrust: number | undefined;
+  // --source remains a classification preset only (#1980).
   let presetClassification: number | undefined;
-  if (raw.source === "internet") { presetTrust = 0; presetClassification = 0; }
-  else if (raw.source === "private") { presetTrust = 0; presetClassification = 2; }
+  if (raw.source === "internet") presetClassification = 0;
+  else if (raw.source === "private") presetClassification = 2;
+
+  const emotionScore = Number(raw.emotionScore);
+  if (!isValidEmotionScore(emotionScore)) return { ok: false, error: "emotion-score must be an integer from -5 to 5" };
+  const confidence = raw.confidence === undefined ? 3 : Number(raw.confidence);
+  if (!isValidConfidence(confidence)) return { ok: false, error: "confidence must be an integer from 1 to 5" };
+  const tagResult = acceptedEmotionTags((raw.emotionTags ?? "").split(","));
+  const keywords = normalizeKeywords([
+    ...(raw.keywords ?? "").split(","),
+    ...(raw.keyword ?? "").split(","),
+  ].filter(Boolean));
+  const importanceFlags = acceptedImportanceFlags((raw.importance ?? "").split(","));
 
   const classification = raw.classification ? parseInt(raw.classification, 10) : presetClassification;
   // Sealed stores (#1930 class-3 decision): the exact value travels in
@@ -134,18 +147,18 @@ export function validateArgs(raw: RawArgs): { ok: true; params: InstantStorePara
       userId: raw.userId,
       contentEn: raw.contentEn ?? "",
       contentOriginal: raw.contentOriginal,
-      memoryType: raw.memoryType as InstantStoreParams["memoryType"],
-      emotionScore: parseInt(raw.emotionScore, 10) || 0,
-      emotionTags: raw.emotionTags || undefined,
+      memoryType: raw.memoryType,
+      emotionScore,
+      confidence,
+      ...(tagResult.accepted.length > 0 ? { emotionTags: tagResult.accepted.join(",") } : {}),
       emotionContext: raw.emotionContext || undefined,
+      ...(keywords.length > 0 ? { keywords } : {}),
+      importanceFlags,
       keyword: raw.keyword,
       classification,
       sealedLabel: raw.sealedLabel || undefined,
       sealedKeyword: raw.sealedKeyword || undefined,
-      trust: raw.trust ? parseInt(raw.trust, 10) : presetTrust,
-      integrity: raw.integrity ? parseInt(raw.integrity, 10) : undefined,
-      credibility: raw.credibility ? parseInt(raw.credibility, 10) : undefined,
-      topic: raw.topic || undefined,
+      topic: normalizeTopic(raw.topic) ?? undefined,
     },
   };
 }
@@ -160,16 +173,18 @@ await runCli(import.meta.url, {
 Options:
   --translated <text>     English content (alias: --content-en)
   --original <text>       Original content (alias: --content-original)
-  --memory-type <type>    fact | decision | preference | event
-  --emotion-score <n>     Emotion score
+  --memory-type <type>    fact | decision | preference | event | lesson | feedback | story | goal | secret
+  --emotion-score <n>     Emotion score, -5..5 (required)
+  --emotion-tags <tags>   Comma-separated emotion tags
+  --emotion-context <t>   Why it was emotional (max 300 chars)
+  --confidence <n>        Certainty 1-5 (default 3)
+  --topic <topic>         Lower-case claim topic
+  --keywords <list>       Comma-separated retrieval keywords
+  --importance <list>     Comma-separated salience flags
   --user-id <id>          User ID (alias: --chat-id)
-  --keyword <kw>          Keyword tag (alias: --tags)
-  --confidence <n>        Confidence score
+  --keyword <kw>          Single keyword (alias: --tags)
   --source-ids <ids>      Source message IDs
   --classification <n>    Classification level
-  --trust <n>             Trust score
-  --integrity <n>         Integrity score
-  --credibility <n>       Credibility score
   --delete-ids <ids>      Cascade delete by message IDs (requires --user-id)`,
   flags: STORE_FLAGS,
   handler: async ({ args, backend }) => {
@@ -198,10 +213,9 @@ Options:
       process.exitCode = 1; return;
     }
 
-    // Prompt injection scan for trust < 5. Sealed stores skip it: the
-    // exact value is encrypted at rest and never enters a prompt, and
-    // scanning it would write the secret to the block log.
-    const trust = validation.params.trust ?? 0;
+    // Prompt injection scan for model-originated CLI stores. Sealed stores
+    // skip it: the exact value is encrypted at rest and never enters a prompt.
+    const trust = 0;
     if (trust < 5 && (validation.params.classification ?? 1) < 3) {
       const { scanForInjection } = await import("../src/injection-scanner.js");
       const scan = scanForInjection(validation.params.contentEn);

@@ -30,7 +30,7 @@ const manifestSrc = join(hereDir, "..", "..", "templates", "config", "sleep.json
 // execution order.
 const SHIPPED_ORDER = [
   "gc-noise", "daily-summary", "retrospective", "extract-memories",
-  "contradiction-and-graph", "open-loops", "retro-derive",
+  "contradiction-and-graph", "score-memories", "open-loops", "retro-derive",
   "skill-review", "consolidation", "rem-synthesis", "review-and-repair",
 ];
 const SHIPPED_PROMPTS = readdirSync(promptsSrc).filter(f => /^\d{2}-.*\.md$/.test(f));
@@ -115,7 +115,7 @@ describe("sleep-manifest", () => {
     const cases: Array<{ level: Level; curation: boolean; expected: string[] }> = [
       { level: "budget", curation: false, expected: ["gc-noise", "daily-summary", "extract-memories", "review-and-repair"] },
       { level: "budget", curation: true, expected: ["gc-noise", "daily-summary", "retrospective", "extract-memories", "retro-derive", "review-and-repair"] },
-      { level: "normal", curation: false, expected: ["gc-noise", "daily-summary", "retrospective", "extract-memories", "contradiction-and-graph", "open-loops", "retro-derive", "consolidation", "review-and-repair"] },
+      { level: "normal", curation: false, expected: ["gc-noise", "daily-summary", "retrospective", "extract-memories", "contradiction-and-graph", "score-memories", "open-loops", "retro-derive", "consolidation", "review-and-repair"] },
       { level: "normal", curation: true, expected: all },
       { level: "ultimate", curation: false, expected: all },
       { level: "ultimate", curation: true, expected: all },
@@ -128,10 +128,10 @@ describe("sleep-manifest", () => {
 
   it("eligibility gate rows: each gate excludes exactly its step(s)", () => {
     writeShippedManifest();
-    // Base resolution: normal non-curation = 9, normal curation = 11.
+    // Base resolution: normal non-curation = 10, normal curation = 12.
     const rows: Array<{ name: string; context: SleepEligibilityContext; excluded: string[]; baseCount: number }> = [
-      { name: "no short messages", context: baseContext({ hasShortMessages: false }), excluded: ["gc-noise"], baseCount: 9 },
-      { name: "few durable memories (curation)", context: baseContext({ isCurationDay: true, durableMemoryCount: 9 }), excluded: ["rem-synthesis"], baseCount: 11 },
+      { name: "no short messages", context: baseContext({ hasShortMessages: false }), excluded: ["gc-noise"], baseCount: 10 },
+      { name: "few durable memories (curation)", context: baseContext({ isCurationDay: true, durableMemoryCount: 9 }), excluded: ["rem-synthesis"], baseCount: 12 },
     ];
     for (const row of rows) {
       const got = eligibleNames(row.context);

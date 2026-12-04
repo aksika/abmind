@@ -10,7 +10,7 @@ Most "memory" solutions are a vector database with a search API. abmind is a com
 - **Consolidation** — daily → weekly → quarterly summaries compress old knowledge naturally
 - **Contradiction detection** — conflicting facts identified and resolved during sleep
 - **Aging** — stale memories fade, recent ones stay sharp
-- **Emotion scoring** — reactions (👍, ❤️, 😡) influence memory importance
+- **Emotion scoring** — owner reactions (👍, ❤️, 😡) update the emotion of the memories that supported the answer
 
 It's not "store text, retrieve text." It's "understand, compress, maintain, recall."
 

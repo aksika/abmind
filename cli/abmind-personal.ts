@@ -33,6 +33,8 @@ const FLAGS: readonly FlagSpec[] = [
   { name: "message-ids", type: "string" },
   { name: "decisions", type: "string" },
   { name: "backup", type: "string" },
+  { name: "source", type: "string" },
+  { name: "outcome", type: "string" },
   { name: "limit", type: "number" },
   { name: "expected-revision", type: "number" },
   { name: "content", type: "string" },
@@ -80,7 +82,10 @@ await runCliRaw(import.meta.url, {
   abmind personal --action forget --durable-id <id> | --episode-id <id> | --message-ids <a,b> [--user-id <owner>]
   abmind personal --action projection-inspect [--user-id <owner>]
   abmind personal --action projection-build --backup <verified-backup> [--user-id <owner>]
-  abmind personal --action projection-vectors [--user-id <owner>]`,
+  abmind personal --action projection-vectors [--user-id <owner>]
+  abmind personal --action backfill-inspect --source <legacy-sqlite>
+  abmind personal --action backfill-apply --source <legacy-sqlite> --backup <verified-backup>
+  abmind personal --action close --durable-id <id> --expected-revision <n> [--outcome "<text>"] [--evidence-message-ids <a,b>]`,
   flags: FLAGS,
   handler: async ({ args }) => {
     const action = String(args["action"] ?? "");
@@ -93,6 +98,43 @@ await runCliRaw(import.meta.url, {
 
       if (action === "status") {
         console.log(JSON.stringify({ ok: true, status: personalStatus(db) }));
+        return;
+      }
+      if (action === "backfill-inspect" || action === "backfill-apply") {
+        const sourcePath = String(args["source"] ?? "");
+        if (!sourcePath) {
+          console.log(JSON.stringify({ ok: false, error: "--source <legacy-sqlite> required" }));
+          process.exitCode = 1;
+          return;
+        }
+        if (action === "backfill-apply") {
+          const backupPath = String(args["backup"] ?? "");
+          if (!backupPath || !verifyBackupFile(backupPath)) {
+            console.log(JSON.stringify({ ok: false, error: "apply requires --backup <verified-backup>" }));
+            process.exitCode = 1;
+            return;
+          }
+        }
+        const Database = requireNativeDep("better-sqlite3") as typeof import("better-sqlite3");
+        let source: import("better-sqlite3").Database;
+        try {
+          source = new Database(sourcePath, { readonly: true, fileMustExist: true });
+          source.pragma("query_only = ON");
+        } catch (err) {
+          console.log(JSON.stringify({ ok: false, error: `legacy source unavailable: ${err instanceof Error ? err.message : String(err)}` }));
+          process.exitCode = 1;
+          return;
+        }
+        try {
+          const { inspectLegacyBackfill, applyLegacyBackfill } = await import("../src/personal-backfill.js");
+          if (action === "backfill-inspect") {
+            console.log(JSON.stringify({ ok: true, result: inspectLegacyBackfill(db, source) }));
+          } else {
+            console.log(JSON.stringify({ ok: true, result: applyLegacyBackfill(db, source) }));
+          }
+        } finally {
+          source.close();
+        }
         return;
       }
       const owner = ownerOf(args as Record<string, unknown>);
@@ -270,6 +312,75 @@ await runCliRaw(import.meta.url, {
             ...(applicabilityScope !== undefined ? { applicabilityScope } : {}),
             evidence, actorId: `cli:personal:${owner}`,
           });
+          console.log(JSON.stringify({ ok: true, result }));
+        } catch (err) {
+          console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          process.exitCode = 1;
+        }
+        return;
+      }
+      if (action === "close") {
+        const { PrivateMemoryMutationStore } = await import("../src/private-memory-mutation-store.js");
+        const { getDurable } = await import("../src/personal-durable.js");
+        const store = new PrivateMemoryMutationStore(db);
+        const memoryId = args["durable-id"] !== undefined ? Number(args["durable-id"]) : NaN;
+        const expectedRevision = args["expected-revision"] !== undefined ? Number(args["expected-revision"]) : undefined;
+        if (!Number.isSafeInteger(memoryId)) {
+          console.log(JSON.stringify({ ok: false, error: "--durable-id required" }));
+          process.exitCode = 1;
+          return;
+        }
+        const current = getDurable(db, owner, memoryId);
+        if (!current) {
+          console.log(JSON.stringify({ ok: false, error: "durable memory not found or not owned by caller" }));
+          process.exitCode = 1;
+          return;
+        }
+        const evidenceIds = args["evidence-message-ids"] !== undefined
+          ? String(args["evidence-message-ids"]).split(",").map((s) => Number(s.trim())).filter((n) => Number.isSafeInteger(n) && n > 0)
+          : [];
+        const evidence: Array<{ kind: string; ref: string; excerpt: string; classification: number }> = [];
+        for (const mid of evidenceIds) {
+          const msg = db.prepare("SELECT role, content FROM messages WHERE id = ? AND user_id = ?").get(mid, owner) as
+            | { role: string; content: string } | undefined;
+          if (!msg) {
+            console.log(JSON.stringify({ ok: false, error: `evidence message ${mid} not found or not owned by caller` }));
+            process.exitCode = 1;
+            return;
+          }
+          evidence.push({
+            kind: msg.role === "user" ? "user_message" : "agent_message",
+            ref: `messages:${mid}`,
+            excerpt: msg.content.slice(0, 500),
+            classification: 1,
+          });
+        }
+        const outcome = args["outcome"] !== undefined ? String(args["outcome"]).trim() : "";
+        if (outcome && !evidence.some((entry) => entry.kind === "user_message")) {
+          console.log(JSON.stringify({ ok: false, error: "--outcome requires a user evidence message" }));
+          process.exitCode = 1;
+          return;
+        }
+        try {
+          const result = store.closePersonalDurable({
+            userId: owner,
+            memoryId,
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+            actorId: `cli:personal:${owner}`,
+          });
+          if (outcome) {
+            store.storePersonalDurable({
+              userId: owner,
+              memoryType: "event",
+              content: outcome,
+              authority: "user_statement",
+              authorityBasis: `owner CLI close of durable ${memoryId}`,
+              evidence,
+              classification: current.classification,
+              ...(current.topic ? { topic: current.topic } : {}),
+              actorId: `cli:personal:${owner}`,
+            });
+          }
           console.log(JSON.stringify({ ok: true, result }));
         } catch (err) {
           console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));

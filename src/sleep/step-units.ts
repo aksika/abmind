@@ -72,6 +72,7 @@ import {
 import type { ProposalApplyContext, ProposalOp, ProposalSnapshot } from "./proposals.js";
 import { checkStepCompletion, checkPrerequisite } from "./completion-checks.js";
 import { DreamQuestionStore } from "../dream-question-store.js";
+import { isSuppressedByForget } from "../personal-forget.js";
 import { MemoryActionStore } from "../memory-action-store.js";
 import { loadIdentityBlock } from "./identity-block.js";
 import { REVIEW_STEP_NAME, runReviewRepairStep } from "./step13.js";
@@ -242,6 +243,7 @@ export async function runStepUnit(stepName: string, ctx: StepUnitContext): Promi
     case "contradiction-and-graph": return runContradictionStep(ctx);
     case "open-loops": return runOpenLoopsStep(ctx);
     case "rem-synthesis": return runRemStep(ctx);
+    case "score-memories": return runScoreMemoriesStep(ctx);
     case "retrospective": return runRetrospectiveStep(ctx);
     case "skill-review": return runSkillReviewStep(ctx);
     case "gc-noise": return runGcStep(ctx);
@@ -651,6 +653,65 @@ async function prepareRem(ctx: StepUnitContext): Promise<StepUnitOutcome | null>
   } catch {
     return { kind: "skipped" };
   }
+}
+
+/**
+ * #1980 D5 — bounded scoring pass. Shows only durables whose emotion score is
+ * still unknown, oldest first, and never more than the fixed run bound.
+ */
+export const SCORE_MEMORIES_BOUND = 50;
+
+async function prepareScoreMemories(ctx: StepUnitContext): Promise<StepUnitOutcome | null> {
+  const { stepName, primaryUserId, scratch } = ctx;
+  scratch.proposal = null;
+  try {
+    const memDb = getMemoryDb(ctx.memory);
+    if (!memDb) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — memory database unavailable`);
+      return { kind: "skipped" };
+    }
+    const rows = memDb.prepare(
+      `SELECT id, revision, memory_type, content, created_at
+       FROM long_term_memories
+       WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0
+         AND emotion_score IS NULL
+         AND (valid_to IS NULL OR valid_to > date('now','localtime'))
+       ORDER BY created_at ASC, id ASC LIMIT ?`,
+    ).all(primaryUserId, SCORE_MEMORIES_BOUND) as Array<{
+      id: number; revision: number; memory_type: string; content: string; created_at: number;
+    }>;
+    if (rows.length === 0) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — every durable already has an emotion score`);
+      return { kind: "skipped" };
+    }
+    const snapshot = emptySnapshot(ctx.runId, stepName, primaryUserId, ["score"]);
+    const lines: string[] = [];
+    for (const row of rows) {
+      let suppressed = false;
+      try {
+        suppressed = isSuppressedByForget(memDb, primaryUserId, { durableId: row.id });
+      } catch {
+        suppressed = true;
+      }
+      if (suppressed) continue;
+      snapshot.shown.set(row.id, row.revision);
+      lines.push(`[id=${row.id}] (${row.memory_type}) ${redactSecrets(row.content).slice(0, 500)}`);
+    }
+    if (lines.length === 0) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — no eligible durables`);
+      return { kind: "skipped" };
+    }
+    scratch.vars.SCORE_CANDIDATES = lines.join("\n");
+    scratch.proposal = snapshot;
+    return null;
+  } catch (err) {
+    logWarn(TAG, `[SLEEP] ${stepName} var prep failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { kind: "skipped" };
+  }
+}
+
+async function runScoreMemoriesStep(ctx: StepUnitContext): Promise<StepUnitOutcome> {
+  return dispatchPromptStep(ctx, { prepare: prepareScoreMemories });
 }
 
 async function prepareRetrospective(ctx: StepUnitContext): Promise<StepUnitOutcome | null> {

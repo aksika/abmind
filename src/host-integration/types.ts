@@ -194,6 +194,9 @@ export interface CompleteTurnInput {
   /** In-process harnesses may batch summaries here instead of calling
    * observeTool. Held and inline summaries for the same execution merge. */
   tools?: readonly ToolSummaryInput[];
+  /** #1980: the host reports the real turn kind. Absent means a genuine user
+   * turn; scheduled/synthetic turns never apply pending corrections. */
+  turn?: TurnFacts;
 }
 
 export type CompleteTurnResult =
@@ -204,19 +207,24 @@ export type CompleteTurnResult =
       reconciled: number;
       executionId: string;
       author?: TurnAuthor;
+      /** #1980: pending-correction discards and apply failures. */
+      diagnostics?: readonly HostDiagnostic[];
     }
-  | { status: "skipped"; reason: "not_owner" | "empty" | "rejected" }
+  | { status: "skipped"; reason: "not_owner" | "empty" | "rejected"; diagnostics?: readonly HostDiagnostic[] }
   | { status: "failed"; diagnostic: HostDiagnostic };
 
 export type ExplicitStoreInput = {
   identity: ExecutionIdentity;
   contentEn: string;
   contentOriginal: string;
-  memoryType: "fact" | "decision" | "preference" | "event" | "lesson" | "feedback" | "story" | "secret";
+  memoryType: import("../mem-types.js").DirectStoreMemoryType;
   emotionScore: number;
   emotionTags?: string;
   emotionContext?: string;
   keyword?: string;
+  /** #1980: canonical retrieval keyword list. */
+  keywords?: string[];
+  importanceFlags?: string[];
   confidence?: number;
   sourceMessageIds?: string;
   classification?: number;
@@ -228,6 +236,36 @@ export type ExplicitStoreInput = {
   sealedLabel?: string;
   sealedKeyword?: string;
 };
+
+/** #1980 — deferred owner correction held for the current execution. */
+export interface CorrectMemoryInput {
+  identity: ExecutionIdentity;
+  /** A durable layer ref (`db:durable:<id>:<owner>:<revision>`). */
+  ref: string;
+  action: "correct" | "scope" | "close";
+  text?: string;
+  scope?: Record<string, unknown>;
+  /** Optional close outcome, stored as a separate event durable. */
+  outcome?: string;
+}
+
+export type CorrectMemoryResult =
+  | { status: "pending"; ref: string; executionId: string }
+  | { status: "rejected"; reason: string; executionId: string };
+
+/** #1980 — owner reaction translation: newly added emojis on one answer. */
+export interface ReactInput {
+  identity: ExecutionIdentity;
+  emojis: readonly string[];
+  /** Durable refs from the answer record (`db:durable:<id>:<owner>:<rev>`). */
+  supportRefs: readonly string[];
+}
+
+export interface ReactResult {
+  status: "applied" | "ignored";
+  applied: number;
+  ignored: number;
+}
 
 export interface HostDiagnostic {
   operation: string;

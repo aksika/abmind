@@ -36,55 +36,12 @@ Set via `MEMORY_SEARCH_MODE` env var. Default: `hybrid`.
 
 See [recall.md](recall.md) for the full 4-layer pipeline, ranking formula, and tuning guide.
 
-## ABM-L Compression Format
+## Recall rendering
 
-Memories are rendered in ABM-L (abmind Lightweight) format for context injection. ABM-L compresses English text + metadata into a compact single-line representation:
-
-```
-[FD|coding|satisf|4|2026-05] chose SQLite >over Postgres ∵ local-first (no network dep)
-```
-
-### Structure
-
-```
-[FLAGS|TOPIC|EMOTION|CONFIDENCE|DATE] compressed_content
-```
-
-| Field | Description |
-|-------|-------------|
-| FLAGS | Primary type flag + secondary importance flags (e.g. `FD` = fact + decision) |
-| TOPIC | Inferred topic: `coding`, `personal`, `work`, `finance`, `health`, `projects`, `general` |
-| EMOTION | First 6 chars of primary emotion tag |
-| CONFIDENCE | 1-5 scale |
-| DATE | `YYYY-MM` of creation |
-
-### Type flags
-
-`F`=fact, `D`=decision, `P`=preference, `E`=event, `L`=lesson, `K`=feedback, `S`=story
-
-### Secondary flags (additive)
-
-`O`=origin, `B`=core_belief, `V`=pivot, `T`=technical, `C`=correction, `M`=milestone
-
-### Compression rules
-
-- Filler words stripped (`basically`, `essentially`, `actually`, `really`, `just`, etc.)
-- Abbreviations applied (`Telegram`→`TG`, `configuration`→`config`, `development`→`dev`)
-- Relationships symbolized (`because`→`∵`, `leads to`→`→`, `instead of`→`>over`)
-- Technical tokens preserved verbatim (paths, URLs, versions, backtick-quoted)
-- Known entities get `@` references
-- Lists pipe-separated (`foo | bar | baz`)
-
-### Versions
-
-| Version | Behavior |
-|---------|----------|
-| `plain` | No compression, raw `content_en` |
-| `v0` | Basic filler removal |
-| `v1` | Full compression (abbreviations, relationships, entities) |
-| `v2` | v1 + vocabulary substitution tables |
-
-Set via `ABML_VERSION` env var. Default: `plain`.
+Recall and flashback lines are plain text with an owner-built metadata prefix:
+`type · month · emotion +3 (pride, joy) · confidence 4 · topic coding — text`.
+Unknown fields are omitted, and the prefix counts against the recall byte
+budget. There is no compressed wire codec.
 
 ## Darwinism (Memory Fitness)
 

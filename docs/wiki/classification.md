@@ -86,12 +86,12 @@ The sleep cycle's extraction step assigns initial scores based on:
 ### Manual (at store time)
 
 ```bash
-abmind store --translated "fact text" --original "fact text" --memory-type fact --emotion-score 0 --user-id <id> --trust 3 --integrity 4 --credibility 1 --classification 2
+abmind store --translated "fact text" --original "fact text" --memory-type fact --emotion-score 0 --user-id <id> --classification 2
 ```
 
 ### Via tool call (agent-initiated)
 
-The `memory_store` tool accepts `trust`, `integrity`, `credibility`, and `classification` parameters at store time. Direct reclassification via an edit command is retired; classification is assigned when the memory is stored.
+The `memory_store` tool accepts a `classification` parameter at store time. Direct reclassification via an edit command is retired; classification is assigned when the memory is stored. Trust, integrity and credibility are retired in favor of authority and provenance.
 
 ## Multi-user isolation
 

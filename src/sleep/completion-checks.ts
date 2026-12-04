@@ -155,6 +155,9 @@ export function checkStepCompletion(ev: CompletionEvidence): CompletionVerdict {
     case "retro-derive":
       return checkFencedFormat(ev.stepName, ev,
         [/no knowledge changes/i, /\babsent\b/i]);
+    case "score-memories":
+      return checkFencedFormat(ev.stepName, ev,
+        [/no (eligible )?(memories|durables).*score/i, /nothing to score/i, /NO_SCORES/i]);
     case "rem-synthesis":
       return checkFencedFormat(ev.stepName, ev,
         [/\b0\s+observations?\b/i, /no .*insights?/i, /nothing (non-obvious|useful|noteworthy)/i]);

@@ -59,13 +59,8 @@ export interface AbmindEnvConfig {
   readonly recallDecayDays: number;
   readonly recallDecayFloor: number;
   readonly recallEmotionBoost: number;
-  readonly abmlMinChars: number;
-  readonly abmlVersion: "plain" | "v0" | "v1" | "v2";
+
   // #348 — three-tier context assembly
-  readonly contextTierEnabled: boolean;
-  readonly contextTierTail: number;
-  readonly contextTierMiddle: number;
-  readonly compactionLlmEnabled: boolean;
   readonly sleepQuality: string | undefined;
   readonly sleepTimeoutMin: number;
   readonly sleepMaxLlmCalls: number;
@@ -128,13 +123,7 @@ export function initAbmindEnv(): Readonly<AbmindEnvConfig> {
       0, 1, "RECALL_DECAY_FLOOR", 0.3,
     ),
     recallEmotionBoost: floatSafe(readOr("RECALL_EMOTION_BOOST", "0.1"), "RECALL_EMOTION_BOOST", 0.1),
-    abmlMinChars: intSafe(readOr("ABML_MIN_CHARS", "100"), "ABML_MIN_CHARS", 100),
-    abmlVersion: ((): "plain" | "v0" | "v1" | "v2" => { const v = readOr("ABML_VERSION", "plain"); if (v === "v2") return "v2"; if (v === "v1") return "v1"; if (v === "v0") return "v0"; return "plain"; })(),
     // #348 — three-tier context assembly
-    contextTierEnabled: readOr("CONTEXT_TIER_ENABLED", "true").toLowerCase() !== "false",
-    contextTierTail: intSafe(readOr("CONTEXT_TIER_TAIL", "20"), "CONTEXT_TIER_TAIL", 20),
-    contextTierMiddle: intSafe(readOr("CONTEXT_TIER_MIDDLE", "50"), "CONTEXT_TIER_MIDDLE", 50),
-    compactionLlmEnabled: readOr("COMPACTION_LLM_ENABLED", "false").toLowerCase() === "true",
     sleepQuality: read("SLEEP_QUALITY"),
     sleepTimeoutMin: intSafe(readOr("SLEEP_TIMEOUT_MIN", "55"), "SLEEP_TIMEOUT_MIN", 55),
     sleepMaxLlmCalls: Math.min(intSafe(readOr("SLEEP_MAX_LLM_CALLS", "25"), "SLEEP_MAX_LLM_CALLS", 25), 50),

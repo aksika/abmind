@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { InstantStoreParams, InstantStoreResult } from "./mem-types.js";
+import { isDirectStoreMemoryType, type InstantStoreParams, type InstantStoreResult } from "./mem-types.js";
 import { logError, logInfo } from "./mem-logger.js";
 import { PrivateMemoryMutationStore } from "./private-memory-mutation-store.js";
 
@@ -20,8 +20,7 @@ export class MemoryEditor {
 
   async instantStore(params: InstantStoreParams): Promise<InstantStoreResult> {
     try {
-      const validTypes = new Set(["fact", "decision", "preference", "event", "lesson", "feedback", "story", "secret"]);
-      if (!validTypes.has(params.memoryType)) return { stored: false, memoriesCount: 0, code: "validation_error", message: "invalid memory_type" };
+      if (!isDirectStoreMemoryType(params.memoryType)) return { stored: false, memoriesCount: 0, code: "validation_error", message: "invalid memory_type" };
       const result = await this.mutationStore.appendInstant(
         { userId: params.userId, actorId: params.createdBy ?? "memory-editor", operationKey: `editor-store-${Date.now()}`, canDeclassifySecret: false, origin: "internal" },
         params,

@@ -122,7 +122,7 @@ function extractionBuilder(
       if (omit.has(id)) continue;
       const text = durable.get(id);
       if (text !== undefined) {
-        lines.push(`PROPOSE_STORE srcmsg=${id} type=fact text="${text}"`);
+        lines.push(`PROPOSE_STORE emotion=0 srcmsg=${id} type=fact text="${text}"`);
       } else if (filler.has(id)) {
         lines.push(`DECLINE srcmsg=${id} reason="chit-chat with no durable content"`);
       }

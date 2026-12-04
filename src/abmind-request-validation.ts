@@ -8,6 +8,16 @@ import {
   QUESTION_ID_MAX, ACTION_ID_MAX,
 } from "./abmind-protocol.js";
 import { validateOwnedRecallRequest } from "./owned-recall-contract.js";
+import { isDirectStoreMemoryType } from "./mem-types.js";
+import {
+  IMPORTANCE_FLAGS,
+  isValidConfidence,
+  isValidEmotionScore,
+  MAX_EMOTION_CONTEXT_CHARS,
+  MAX_KEYWORDS,
+  MAX_KEYWORD_CHARS,
+  MAX_TOPIC_CHARS,
+} from "./personal-metadata.js";
 
 // ── Request validation (#1695) ─────────────────────────────────────────────
 // Pure functions extracted from AbmindService. They report failure codes and
@@ -268,7 +278,34 @@ function validateLifecycleStorePayload(payload: unknown): string | null {
   const p = payload as Record<string, unknown>;
   if (typeof p.contentEn !== "string" || !p.contentEn.trim()) return "contentEn must be a non-empty string";
   if (typeof p.contentOriginal !== "string" || !p.contentOriginal.trim()) return "contentOriginal must be a non-empty string";
-  if (typeof p.memoryType !== "string" || !p.memoryType.trim()) return "memoryType must be a non-empty string";
+  if (typeof p.memoryType !== "string" || !isDirectStoreMemoryType(p.memoryType)) {
+    return "memoryType must be a direct-store memory type";
+  }
+  if (!isValidEmotionScore(p.emotionScore)) return "emotionScore must be an integer from -5 to 5";
+  if (p.emotionTags !== undefined && (typeof p.emotionTags !== "string" || p.emotionTags.length > 256)) {
+    return "emotionTags must be a comma-separated string within 256 chars";
+  }
+  if (p.emotionContext !== undefined && (typeof p.emotionContext !== "string" || p.emotionContext.length > MAX_EMOTION_CONTEXT_CHARS)) {
+    return `emotionContext must be a string within ${MAX_EMOTION_CONTEXT_CHARS} chars`;
+  }
+  if (p.confidence !== undefined && !isValidConfidence(p.confidence)) {
+    return "confidence must be an integer from 1 to 5";
+  }
+  if (p.topic !== undefined && (typeof p.topic !== "string" || p.topic.length > MAX_TOPIC_CHARS)) {
+    return `topic must be a string within ${MAX_TOPIC_CHARS} chars`;
+  }
+  if (p.keywords !== undefined) {
+    if (!Array.isArray(p.keywords) || p.keywords.length > MAX_KEYWORDS
+      || p.keywords.some((keyword) => typeof keyword !== "string" || !keyword.trim() || keyword.length > MAX_KEYWORD_CHARS)) {
+      return `keywords must be at most ${MAX_KEYWORDS} non-blank strings within ${MAX_KEYWORD_CHARS} chars`;
+    }
+  }
+  if (p.importanceFlags !== undefined) {
+    if (!Array.isArray(p.importanceFlags)
+      || p.importanceFlags.some((flag) => typeof flag !== "string" || !IMPORTANCE_FLAGS.includes(flag))) {
+      return "importanceFlags must contain only documented flags";
+    }
+  }
   if (p.sealedLabel !== undefined && (typeof p.sealedLabel !== "string" || !p.sealedLabel.trim() || p.sealedLabel.length > 512)) {
     return "sealedLabel must be a non-empty string within 512 chars";
   }
@@ -284,6 +321,13 @@ function validateLifecycleCompleteTurnPayload(payload: unknown): string | null {
   const p = payload as Record<string, unknown>;
   if (p.purpose !== undefined && p.purpose !== "conversation" && p.purpose !== "work") {
     return "purpose must be 'conversation' or 'work'";
+  }
+  if (p.turn !== undefined) {
+    if (typeof p.turn !== "object" || p.turn === null || Array.isArray(p.turn)) return "turn must be an object";
+    const kind = (p.turn as Record<string, unknown>).kind;
+    if (kind !== "user" && kind !== "scheduled" && kind !== "synthetic") {
+      return "turn.kind must be user, scheduled, or synthetic";
+    }
   }
   if (p.tools !== undefined) {
     if (!Array.isArray(p.tools) || p.tools.length > 32) return "tools must be an array of at most 32 summaries";
@@ -327,6 +371,48 @@ function validateLifecycleCheckpointPayload(payload: unknown): string | null {
   const p = payload as Record<string, unknown>;
   if (!Array.isArray(p.messages)) return "messages must be an array";
   if ((p.messages as unknown[]).length > 50) return "messages must contain at most 50 entries";
+  return null;
+}
+
+function validateLifecycleCorrectPayload(payload: unknown): string | null {
+  const identityError = validateLifecycleIdentityPayload(payload);
+  if (identityError) return identityError;
+  const p = payload as Record<string, unknown>;
+  if (typeof p.ref !== "string" || !p.ref.trim() || p.ref.length > 1024) {
+    return "ref must be a durable recall ref";
+  }
+  if (p.action !== "correct" && p.action !== "scope" && p.action !== "close") {
+    return "action must be correct, scope, or close";
+  }
+  if (p.text !== undefined && (typeof p.text !== "string" || !p.text.trim() || p.text.length > 1000)) {
+    return "text must be a non-empty string within 1000 chars";
+  }
+  if (p.scope !== undefined) {
+    if (typeof p.scope !== "object" || p.scope === null || Array.isArray(p.scope)) return "scope must be an object";
+    if (p.action !== "scope") return "scope is only valid for action=scope";
+  } else if (p.action === "scope") {
+    return "scope requires an applicability object";
+  }
+  if (p.outcome !== undefined && (typeof p.outcome !== "string" || !p.outcome.trim() || p.outcome.length > 1000)) {
+    return "outcome must be a non-empty string within 1000 chars";
+  }
+  if (p.action !== "close" && p.outcome !== undefined) return "outcome is only valid for action=close";
+  if (p.action === "correct" && p.text === undefined) return "correct requires text";
+  return null;
+}
+
+function validateLifecycleReactPayload(payload: unknown): string | null {
+  const identityError = validateLifecycleIdentityPayload(payload);
+  if (identityError) return identityError;
+  const p = payload as Record<string, unknown>;
+  if (!Array.isArray(p.emojis) || p.emojis.length < 1 || p.emojis.length > 8
+    || p.emojis.some((emoji) => typeof emoji !== "string" || !emoji.trim() || emoji.length > 16)) {
+    return "emojis must be 1-8 non-empty strings";
+  }
+  if (!Array.isArray(p.supportRefs) || p.supportRefs.length > 20
+    || p.supportRefs.some((ref) => typeof ref !== "string" || ref.length > 1024)) {
+    return "supportRefs must be at most 20 strings";
+  }
   return null;
 }
 
@@ -525,6 +611,8 @@ const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "private.lifecycleObserve": validateLifecycleObservePayload,
   "private.lifecycleObserveTool": validateLifecycleObserveToolPayload,
   "private.lifecycleEndSession": validateLifecycleIdentityPayload,
+  "private.lifecycleCorrect": validateLifecycleCorrectPayload,
+  "private.lifecycleReact": validateLifecycleReactPayload,
   "private.dreamQuestions.list": validateDreamListPayload,
   "private.dreamQuestions.dismiss": validateDreamDismissPayload,
   "private.actions.list": validateActionsListPayload,

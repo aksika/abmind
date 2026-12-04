@@ -1,4 +1,5 @@
 import type { MemoryManager } from "../memory-manager.js";
+import { getMemoryDb } from "../memory-manager.js";
 import { validateIdentity, canAutoWrite, buildProvenance } from "./identity.js";
 import { renderWakeUp } from "./render.js";
 import type {
@@ -24,6 +25,10 @@ import type {
   EndSessionInput,
   EndSessionResult,
   SessionPurpose,
+  CorrectMemoryInput,
+  CorrectMemoryResult,
+  ReactInput,
+  ReactResult,
 } from "./types.js";
 import { NON_PRIMARY_ORIGINS } from "./types.js";
 import { OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
@@ -32,6 +37,7 @@ import { composeSessionContext } from "../session-context.js";
 import { joinCoreParts } from "../core-composition.js";
 import { redactSecrets } from "../redact-secrets.js";
 import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "../user-utils.js";
+import { reactionForEmoji } from "../personal-metadata.js";
 
 function makeDiagnostic(operation: string, code: string, message: string): HostDiagnostic {
   return { operation, code, message };
@@ -385,12 +391,24 @@ export class HostMemoryLifecycle {
         return { status: "failed", diagnostic: idDiag[0]! };
       }
 
+      // Late arrivals keep their own execution: resolve from the call, never
+      // rebind to whatever turn is latest. Author is echoed, never inferred.
+      const executionId = input.executionId?.trim() || identity.executionId;
+      const turnKind = input.turn?.kind ?? "user";
+      const state = this.options.sessionState;
+      const discardCorrections = (reason: string): HostDiagnostic[] => {
+        const pending = state?.takeCorrections(identity, executionId) ?? [];
+        return pending.length > 0
+          ? [makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", `${pending.length} pending correction(s) discarded: ${reason}`)]
+          : [];
+      };
+
       if (!canAutoWrite(identity, this.options.writerId)) {
-        return { status: "skipped", reason: "not_owner" };
+        return { status: "skipped", reason: "not_owner", diagnostics: discardCorrections("not_owner") };
       }
 
       if (NON_PRIMARY_ORIGINS.has(identity.origin)) {
-        return { status: "skipped", reason: "not_owner" };
+        return { status: "skipped", reason: "not_owner", diagnostics: discardCorrections("non-main origin") };
       }
 
       // #1968: purpose is #1967's declaration. A top-level convenience field
@@ -407,9 +425,7 @@ export class HostMemoryLifecycle {
         ...(purpose !== undefined ? { purpose } : {}),
       };
 
-      // Late arrivals keep their own execution: resolve from the call, never
-      // rebind to whatever turn is latest. Author is echoed, never inferred.
-      const executionId = input.executionId?.trim() || identity.executionId;
+      // Author is echoed, never inferred.
       const author: TurnAuthor | undefined =
         input.author !== undefined
           ? {
@@ -430,9 +446,15 @@ export class HostMemoryLifecycle {
       if (messages.length === 0) {
         // A completed turn with no text still ends the execution: held tool
         // summaries are not a turn and must not leak into a later one.
-        this.options.sessionState?.discardExecution(identity, executionId);
-        return { status: "skipped", reason: "empty" };
+        const discardedCorrections = discardCorrections("empty turn");
+        state?.discardExecution(identity, executionId);
+        return { status: "skipped", reason: "empty", ...(discardedCorrections.length > 0 ? { diagnostics: discardedCorrections } : {}) };
       }
+
+      // Only a genuine owner user turn can supply user_statement evidence.
+      const correctionDiagnostics = turnKind === "user"
+        ? []
+        : discardCorrections(`turn kind ${turnKind}`);
 
       const captured = this.captureIntoSession({
         userId: identity.principalId,
@@ -459,8 +481,42 @@ export class HostMemoryLifecycle {
         toolRowId = toolRow.ids[0] ?? null;
       }
 
+      const correctionResults: HostDiagnostic[] = [...correctionDiagnostics];
+      if (turnKind === "user") {
+        const pending = state?.takeCorrections(identity, executionId) ?? [];
+        if (pending.length > 0) {
+          const userContent = input.user?.content?.trim() ?? "";
+          const userMessageId = userContent
+            ? this.findStoredUserMessageId(
+                identity.principalId,
+                userContent,
+                [targetSession, this.checkpointSessionFor({ ...identity, executionId })],
+              )
+            : null;
+          if (userMessageId === null) {
+            correctionResults.push(makeDiagnostic(
+              "completeTurn",
+              "CORRECTION_DISCARDED",
+              `${pending.length} pending correction(s) discarded: owner message was not stored`,
+            ));
+          } else {
+            correctionResults.push(...this.applyPendingCorrections(
+              identity,
+              pending,
+              userMessageId,
+              userContent,
+              executionId,
+            ));
+          }
+        }
+      }
+
       if (captured.ids.length === 0 && toolRowId === null) {
-        return { status: "skipped", reason: "rejected" };
+        return {
+          status: "skipped",
+          reason: "rejected",
+          ...(correctionResults.length > 0 ? { diagnostics: correctionResults } : {}),
+        };
       }
 
       return {
@@ -469,6 +525,7 @@ export class HostMemoryLifecycle {
         reconciled: captured.reconciled,
         executionId,
         ...(author !== undefined ? { author } : {}),
+        ...(correctionResults.length > 0 ? { diagnostics: correctionResults } : {}),
       };
     } catch (err) {
       return this.fail<CompleteTurnResult>("completeTurn", err);
@@ -514,6 +571,115 @@ export class HostMemoryLifecycle {
     }
   }
 
+  /**
+   * #1980 — hold one correction for the current execution. The ref is a
+   * durable layer ref owned by the principal, current, class <= 2. Nothing is
+   * written here; completeTurn applies it only for a genuine owner turn on a
+   * main origin.
+   */
+  correct(input: CorrectMemoryInput): CorrectMemoryResult {
+    const executionId = input.identity?.executionId?.trim() ?? "";
+    try {
+      const { identity, diagnostics } = validateIdentity(input.identity);
+      if (diagnostics.length > 0) {
+        return { status: "rejected", reason: diagnostics[0]!.message, executionId };
+      }
+      if (!canAutoWrite(identity, this.options.writerId) || NON_PRIMARY_ORIGINS.has(identity.origin)) {
+        return { status: "rejected", reason: "not_owner", executionId };
+      }
+      const match = /^db:durable:([1-9]\d*):(.+):([1-9]\d*)$/.exec(input.ref.trim());
+      if (!match) return { status: "rejected", reason: "ref must be a durable recall ref", executionId };
+      const memoryId = Number(match[1]);
+      const refOwner = match[2]!;
+      const expectedRevision = Number(match[3]);
+      if (refOwner !== identity.principalId) {
+        return { status: "rejected", reason: "ref is owned by another principal", executionId };
+      }
+      const db = getMemoryDb(this.memory);
+      if (!db) return { status: "rejected", reason: "memory database unavailable", executionId };
+      const row = db.prepare(
+        `SELECT revision, classification, superseded_by_id, valid_to FROM long_term_memories
+         WHERE id = ? AND user_id = ?`,
+      ).get(memoryId, identity.principalId) as
+        | { revision: number; classification: number; superseded_by_id: number | null; valid_to: string | null }
+        | undefined;
+      if (!row) return { status: "rejected", reason: "durable memory not found or not owned", executionId };
+      if (row.classification >= 3) return { status: "rejected", reason: "sealed memory is refused", executionId };
+      if (row.superseded_by_id !== null) return { status: "rejected", reason: "memory is superseded", executionId };
+      if (row.valid_to !== null) return { status: "rejected", reason: "closed memory cannot be corrected", executionId };
+      if (row.revision !== expectedRevision) return { status: "rejected", reason: "stale recall ref", executionId };
+      if (input.action === "correct") {
+        const text = input.text?.trim() ?? "";
+        if (!text || text.length > 1000 || text.includes("\n") || text.includes("\r")) {
+          return { status: "rejected", reason: "correct requires one line within 1000 chars", executionId };
+        }
+      } else if (input.action === "scope") {
+        if (!input.scope || typeof input.scope !== "object" || Array.isArray(input.scope)) {
+          return { status: "rejected", reason: "scope requires an applicability object", executionId };
+        }
+      } else if (input.action === "close") {
+        if (input.outcome !== undefined && (!input.outcome.trim() || input.outcome.length > 1000)) {
+          return { status: "rejected", reason: "outcome must be a non-empty string within 1000 chars", executionId };
+        }
+      } else {
+        return { status: "rejected", reason: "unknown action", executionId };
+      }
+      const state = this.options.sessionState;
+      if (!state) return { status: "rejected", reason: "turn lifecycle unavailable", executionId };
+      const held = state.holdCorrection(identity, executionId, {
+        ref: input.ref.trim(),
+        action: input.action,
+        ...(input.text !== undefined ? { text: input.text.trim() } : {}),
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.outcome !== undefined ? { outcome: input.outcome.trim() } : {}),
+      });
+      if (!held.held) return { status: "rejected", reason: "pending-correction limit reached", executionId };
+      return { status: "pending", ref: input.ref.trim(), executionId };
+    } catch (err) {
+      return { status: "rejected", reason: err instanceof Error ? err.message : String(err), executionId };
+    }
+  }
+
+  /**
+   * #1980 — abmind owns the emoji table and the delta/tag semantics. The host
+   * only reports newly added emojis and the answer's support refs. Refs that
+   * are foreign, stale, superseded, closed or sealed change nothing.
+   */
+  react(input: ReactInput): ReactResult {
+    let applied = 0;
+    let ignored = 0;
+    try {
+      const { identity } = validateIdentity(input.identity);
+      if (!canAutoWrite(identity, this.options.writerId)) {
+        return { status: "ignored", applied: 0, ignored: input.supportRefs.length * input.emojis.length };
+      }
+      const store = this.memory.editor.getMutationStore();
+      for (const emoji of input.emojis.slice(0, 8)) {
+        const reaction = reactionForEmoji(emoji);
+        for (const rawRef of input.supportRefs.slice(0, 20)) {
+          const match = /^db:durable:([1-9]\d*):(.+):([1-9]\d*)$/.exec(rawRef);
+          if (!match || match[2] !== identity.principalId) {
+            ignored++;
+            continue;
+          }
+          const result = store.applyPersonalReaction({
+            userId: identity.principalId,
+            memoryId: Number(match[1]),
+            expectedRevision: Number(match[3]),
+            emoji,
+            delta: reaction.delta,
+            tag: reaction.tag,
+          });
+          if (result.applied) applied++;
+          else ignored++;
+        }
+      }
+      return { status: applied > 0 ? "applied" : "ignored", applied, ignored };
+    } catch {
+      return { status: "ignored", applied, ignored: ignored + 1 };
+    }
+  }
+
   async store(input: ExplicitStoreInput): Promise<import("../mem-types.js").InstantStoreResult> {
     try {
       const { identity } = validateIdentity(input.identity);
@@ -534,6 +700,8 @@ export class HostMemoryLifecycle {
         emotionTags: input.emotionTags,
         emotionContext: input.emotionContext,
         keyword: input.keyword,
+        keywords: input.keywords,
+        importanceFlags: input.importanceFlags,
         confidence: input.confidence,
         sourceMessageIds: input.sourceMessageIds,
         classification: input.classification,
@@ -603,6 +771,123 @@ export class HostMemoryLifecycle {
     } catch (err) {
       return this.fail<CheckpointResult>("checkpoint", err);
     }
+  }
+
+  /** The stored owner message this execution produced, checkpoint-first or
+   * completed-turn-first, bound by exact content. */
+  private findStoredUserMessageId(
+    userId: string,
+    content: string,
+    sessions: readonly string[],
+  ): number | null {
+    const db = getMemoryDb(this.memory);
+    if (!db || sessions.length === 0) return null;
+    const placeholders = sessions.map(() => "?").join(",");
+    try {
+      const row = db.prepare(
+        `SELECT id FROM messages WHERE user_id = ? AND role = 'user' AND content = ?
+           AND session_id IN (${placeholders}) ORDER BY id DESC LIMIT 1`,
+      ).get(userId, content, ...sessions) as { id: number } | undefined;
+      return row?.id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Apply held corrections after the owner's message is captured. Never uses
+   * weaker evidence: a missing stored message discards the whole batch.
+   */
+  private applyPendingCorrections(
+    identity: ExecutionIdentity,
+    pending: readonly import("./session-state.js").PendingCorrection[],
+    userMessageId: number,
+    userContent: string,
+    executionId: string,
+  ): HostDiagnostic[] {
+    const diagnostics: HostDiagnostic[] = [];
+    const db = getMemoryDb(this.memory);
+    if (!db) {
+      return [makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", "memory database unavailable")];
+    }
+    const store = this.memory.editor.getMutationStore();
+    const evidence = [{
+      kind: "user_message",
+      ref: `messages:${userMessageId}`,
+      excerpt: userContent.slice(0, 500),
+      classification: 1,
+    }];
+    for (const correction of pending) {
+      const match = /^db:durable:([1-9]\d*):(.+):([1-9]\d*)$/.exec(correction.ref);
+      if (!match || match[2] !== identity.principalId) {
+        diagnostics.push(makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", "ref is no longer owned by the principal"));
+        continue;
+      }
+      const memoryId = Number(match[1]);
+      const expectedRevision = Number(match[3]);
+      const row = db.prepare(
+        `SELECT content, revision, classification, superseded_by_id, valid_to, topic
+         FROM long_term_memories WHERE id = ? AND user_id = ?`,
+      ).get(memoryId, identity.principalId) as
+        | { content: string; revision: number; classification: number; superseded_by_id: number | null; valid_to: string | null; topic: string | null }
+        | undefined;
+      if (!row) {
+        diagnostics.push(makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", `durable ${memoryId} no longer exists`));
+        continue;
+      }
+      if (row.classification >= 3 || row.superseded_by_id !== null || row.valid_to !== null) {
+        diagnostics.push(makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", `durable ${memoryId} is no longer correctable`));
+        continue;
+      }
+      if (row.revision !== expectedRevision) {
+        diagnostics.push(makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", `durable ${memoryId} changed (CAS conflict)`));
+        continue;
+      }
+      try {
+        if (correction.action === "correct" || correction.action === "scope") {
+          store.supersedePersonalDurable({
+            userId: identity.principalId,
+            memoryId,
+            expectedRevision,
+            content: correction.action === "correct" ? correction.text ?? "" : row.content,
+            authority: "user_statement",
+            authorityBasis: `owner turn ${executionId}`,
+            ...(correction.action === "scope" && correction.scope !== undefined
+              ? { applicabilityScope: correction.scope }
+              : {}),
+            evidence,
+            actorId: "tool:memory_correct",
+          });
+        } else {
+          store.closePersonalDurable({
+            userId: identity.principalId,
+            memoryId,
+            expectedRevision,
+            actorId: "tool:memory_correct",
+          });
+          if (correction.outcome?.trim()) {
+            store.storePersonalDurable({
+              userId: identity.principalId,
+              memoryType: "event",
+              content: correction.outcome.trim(),
+              authority: "user_statement",
+              authorityBasis: `owner turn ${executionId} closed durable ${memoryId}`,
+              evidence,
+              classification: row.classification,
+              ...(row.topic ? { topic: row.topic } : {}),
+              actorId: "tool:memory_correct",
+            });
+          }
+        }
+      } catch (err) {
+        diagnostics.push(makeDiagnostic(
+          "completeTurn",
+          "CORRECTION_FAILED",
+          `durable ${memoryId}: ${err instanceof Error ? err.message : String(err)}`,
+        ));
+      }
+    }
+    return diagnostics;
   }
 
   private fail<T>(operation: string, err: unknown, fallback?: T): T {

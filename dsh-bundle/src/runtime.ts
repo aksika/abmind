@@ -44,6 +44,9 @@ const COMPACTION_PRESSURE_RATIO = 0.8;
 interface TurnText {
   readonly user: string[];
   readonly assistant: string[];
+  /** #1980: the turn facts reported on completion, never guessed there. */
+  kind?: "user" | "scheduled" | "synthetic";
+  origin?: string;
 }
 
 interface SessionRuntime {
@@ -282,6 +285,9 @@ export class BundleRuntime {
     if (input !== null) {
       runtime.lastActiveAt = Date.now();
       if (openingStep) runtime.scheduledTurn = input.kind === "scheduled" ? turn : null;
+      const entry = this.turnText(runtime, turn);
+      entry.kind = input.kind;
+      entry.origin = originForTurn(runtime.policy, input.kind === "scheduled");
       placed.push(...await this.recall(runtime, turn, input, [...messages, ...placed]));
     }
     if (placed.length === 0) return messages;
@@ -386,9 +392,11 @@ export class BundleRuntime {
       return;
     }
     try {
+      const origin = entry.origin ?? originForTurn(runtime.policy, false);
       const result = await this.deps.connection.call(connected.client.lifecycle.completeTurn({
-        identity: this.identity(agent, runtime.policy, turn, "main"),
+        identity: this.identity(agent, runtime.policy, turn, origin),
         purpose: runtime.policy.purpose,
+        turn: { kind: entry.kind ?? "user" },
         user: { content: entry.user.join("\n\n") },
         ...(entry.assistant.length > 0 ? { assistant: { content: entry.assistant.join("\n\n") } } : {}),
       }, completeTurnKey(agent.session.id, turn)), "memory capture");

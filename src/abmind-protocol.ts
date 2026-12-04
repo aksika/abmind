@@ -20,6 +20,7 @@ import type {
   CompleteTurnInput, CompleteTurnResult,
   ExplicitStoreInput, CheckpointInput, CheckpointResult,
   ObserveToolInput, ObserveToolResult, EndSessionInput, EndSessionResult,
+  CorrectMemoryInput, CorrectMemoryResult, ReactInput, ReactResult,
 } from "./host-integration/types.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
 import { redactSecrets } from "./redact-secrets.js";
@@ -259,6 +260,10 @@ export interface AbmindMethodMap {
   // #1968 — daemon-held per-turn tool evidence and session release.
   "private.lifecycleObserveTool": { input: ObserveToolInput; output: ObserveToolResult };
   "private.lifecycleEndSession": { input: EndSessionInput; output: EndSessionResult };
+  // #1980 — hold an owner correction until completeTurn applies it.
+  "private.lifecycleCorrect": { input: CorrectMemoryInput; output: CorrectMemoryResult };
+  // #1980 — owner reaction -> durable emotion delta.
+  "private.lifecycleReact": { input: ReactInput; output: ReactResult };
   // #1515/#1965: durable Dreamy clarification questions. `list` is a read;
   // `dismiss` is a single-row state-CAS mutation (idempotency required).
   // Asking is abmind-owned (offer in the owner recall packet) and resolution
@@ -486,6 +491,8 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   "private.lifecycleObserve": { domain: "private", mutation: "read", maxInputBytes: 32768, maxOutputBytes: 2048 },
   "private.lifecycleObserveTool": { domain: "private", mutation: "read", maxInputBytes: 4096, maxOutputBytes: 1024 },
   "private.lifecycleEndSession": { domain: "private", mutation: "read", maxInputBytes: 1024, maxOutputBytes: 1024 },
+  "private.lifecycleCorrect": { domain: "private", mutation: "mutate", safety: "atomic-counter", maxInputBytes: 8192, maxOutputBytes: 1024 },
+  "private.lifecycleReact": { domain: "private", mutation: "mutate", safety: "atomic-counter", maxInputBytes: 8192, maxOutputBytes: 1024 },
   "private.dreamQuestions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
   "private.dreamQuestions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
   "private.actions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },

@@ -42,12 +42,6 @@ Assign `--classification <0-3>` when storing memories. Default: 1.
 - SECRET (3): **never** disclosed in any context, never paraphrased or referenced.
 - SECRET is permanent — cannot be downgraded (only user can with `--user-override`).
 
-### Reclassify
-
-Direct reclassification via `abmind edit` is retired with the legacy edit
-surface. Classification is assigned at store time
-(`abmind store --classification <n>`).
-
 ## Trust Gating
 
 Before acting on recalled information, check its trust level.
@@ -85,7 +79,7 @@ When a session starts (first message after restart, `/new`, or `/reset`), you re
 - Keep it natural — like a colleague picking up where you left off
 
 ### Follow-up
-If the session context isn't enough to answer a question, use `abmind recall` via bash to search deeper. Never claim tools are unavailable — you have bash access.
+If the session context isn't enough to answer a question, search memory with the session's available memory tools.
 
 ## System Messages
 
@@ -97,7 +91,7 @@ An agent notice marked `[<AGENT> SAYS]` is a fault report from that agent — so
 
 When the user mentions a task, deadline, or reminder — store it immediately via `abtars-todo`. Don't wait for sleep. Dreamy doesn't handle reminders — the main agent captures them in real-time.
 
-When the user explicitly asks to remember something ("remember this", "don't forget", "keep this in mind"), store it IMMEDIATELY using `abmind store`. Don't wait for sleep extraction. Same for rules about behavior — store as high priority.
+When the user explicitly asks to remember something ("remember this", "don't forget", "keep this in mind"), store it immediately with the session's available memory tools. Don't wait for sleep extraction. Same for rules about behavior — store as high priority.
 
 ## Task Output Files
 

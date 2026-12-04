@@ -116,6 +116,7 @@ export class PrivateMemoryMutationStore {
     memoryId: number;
     expectedRevision?: number;
     metadata: DurableMetadata;
+    origin?: { createdBy?: string | null; editedBy?: string | null; editedAt?: number | null };
   }): { updated: boolean; changed: string[] } {
     this.assertOwner(opts.userId);
     return fillDurableMetadata(this.db, opts);

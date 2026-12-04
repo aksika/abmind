@@ -62,7 +62,7 @@ describe("abmind-protocol", () => {
     expect(methods).toContain("private.dreamQuestions.dismiss");
     expect(methods).toContain("private.actions.list");
     expect(methods).toContain("private.actions.dismiss");
-    expect(methods.length).toBe(53);
+    expect(methods.length).toBe(55);
   });
 
   it("assigns correct domains to system methods", () => {

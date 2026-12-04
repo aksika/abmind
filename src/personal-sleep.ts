@@ -143,6 +143,13 @@ export type DurableProposal = {
   applicabilityScope?: Record<string, unknown>;
   evidence: Array<{ kind: string; ref: string; excerpt: string; classification: number }>;
   classification?: number;
+  emotionScore?: number;
+  emotionTags?: string[];
+  emotionContext?: string;
+  confidence?: number;
+  importanceFlags?: string[];
+  topic?: string;
+  keywords?: string[];
 };
 
 /**
@@ -202,9 +209,16 @@ export function promoteEpisode(
         authority: p.authority,
         authorityBasis: p.authorityBasis,
         applicabilityScope: p.applicabilityScope,
-        provenance: { episodeId, topic: episode.topic, actor: actorId },
+        provenance: { episodeId, actor: actorId },
         evidence: p.evidence,
         classification: p.classification,
+        topic: p.topic ?? episode.topic,
+        ...(p.emotionScore !== undefined ? { emotionScore: p.emotionScore } : {}),
+        ...(p.emotionTags !== undefined ? { emotionTags: p.emotionTags } : {}),
+        ...(p.emotionContext !== undefined ? { emotionContext: p.emotionContext } : {}),
+        ...(p.confidence !== undefined ? { confidence: p.confidence } : {}),
+        ...(p.importanceFlags !== undefined ? { importanceFlags: p.importanceFlags } : {}),
+        ...(p.keywords !== undefined ? { keywords: p.keywords } : {}),
         actorId,
       });
       results.push({ durableId: stored.id });
@@ -248,7 +262,18 @@ export async function settleSleepProposals(
     step: string;
     watermarkTs: number;
     coveredThroughTs: number;
-    proposals: Array<{ memoryType: string; content: string; contentOriginal?: string }>;
+    proposals: Array<{
+      memoryType: string;
+      content: string;
+      contentOriginal?: string;
+      emotionScore?: number;
+      emotionTags?: string[];
+      emotionContext?: string;
+      confidence?: number;
+      importanceFlags?: string[];
+      topic?: string;
+      keywords?: string[];
+    }>;
     /** Configured provider. Required when embeddings are enabled. */
     embeddingProvider?: IEmbeddingProvider | null;
     /** Overrides `getAbmindEnv().embeddingEnabled` for tests. */
@@ -461,6 +486,17 @@ export async function settleSleepProposals(
       }]);
       continue;
     }
+    // #1980 D2: a goal comes only from an owner statement, never agent text.
+    if (proposal.memoryType === "goal" && support.role !== "user") {
+      declined++;
+      writeReceipts(opts.memoryDir, [{
+        runId: opts.runId, step: opts.step, principal: opts.owner,
+        opId, op: "promote", disposition: "declined",
+        reason: "goal extraction requires an owner statement",
+        at: Date.now(),
+      }]);
+      continue;
+    }
     const authority = support.role === "user" && support.fullQuote ? "user_statement" as const : "inference" as const;
     const evidence = [{
       kind: support.role === "user" ? "user_message" : "agent_message",
@@ -475,6 +511,12 @@ export async function settleSleepProposals(
         authority,
         authorityBasis: authority === "user_statement" ? `verbatim user quote messages:${support.messageId}` : `dreamy ${opts.step} inference over episode ${support.episodeId}`,
         evidence,
+        ...(proposal.emotionScore !== undefined ? { emotionScore: proposal.emotionScore } : {}),
+        ...(proposal.emotionTags !== undefined ? { emotionTags: proposal.emotionTags } : {}),
+        ...(proposal.emotionContext !== undefined ? { emotionContext: proposal.emotionContext } : {}),
+        ...(proposal.confidence !== undefined ? { confidence: proposal.confidence } : {}),
+        ...(proposal.importanceFlags !== undefined ? { importanceFlags: proposal.importanceFlags } : {}),
+        ...(proposal.keywords !== undefined ? { keywords: proposal.keywords } : {}),
       }], opts.actorId);
       promoted += results.length;
       learnedEpisodes.add(support.episodeId);

@@ -58,6 +58,7 @@ const DEFAULT_SLEEP_MANIFEST: readonly SleepStepConfig[] = Object.freeze([
   { name: "retrospective", prompt: "03-retrospective.md", timeoutMs: 600_000, essential: true, runOn: ["budget:curation", "normal", "ultimate"], requires: [] },
   { name: "extract-memories", prompt: "04-extract-memories.md", timeoutMs: 600_000, essential: true, runOn: ["budget", "normal", "ultimate"], requires: [] },
   { name: "contradiction-and-graph", prompt: "05-contradiction-and-graph.md", timeoutMs: 300_000, essential: false, runOn: ["normal", "ultimate"], requires: [] },
+  { name: "score-memories", prompt: "08-score-memories.md", timeoutMs: 300_000, essential: false, runOn: ["normal", "ultimate"], requires: [] },
   { name: "open-loops", prompt: "07-open-loops.md", timeoutMs: 300_000, essential: false, runOn: ["normal", "ultimate"], requires: [] },
   { name: "retro-derive", prompt: "06-retro-derive.md", timeoutMs: 300_000, essential: false, runOn: ["budget:curation", "normal", "ultimate"], requires: [] },
   { name: "skill-review", prompt: "10-skill-review.md", timeoutMs: 300_000, essential: false, runOn: ["normal:curation", "ultimate"], requires: [] },

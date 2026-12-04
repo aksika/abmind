@@ -56,7 +56,7 @@ export function synthesizeExtractionProposals(prompt: string): string | null {  
   }
   if (ids.length === 0) return null;
   return ids.slice(0, 6)
-    .map(id => `PROPOSE_STORE srcmsg=${id} type=fact text="seeded fact from src ${id}"`)
+    .map(id => `PROPOSE_STORE srcmsg=${id} type=fact emotion=0 text="seeded fact from src ${id}"`)
     .join("\n");
 }
 
@@ -83,6 +83,7 @@ export function cannedQuietFencedResponses(runtime: MockRuntime): void {
   runtime.setResponse("Open Loops", "NO_LOOP_CHANGES\n");
   runtime.setResponse("Post-Retro Derivation", "No knowledge changes.");
   runtime.setResponse("Dream journal", "0 observations proposed.\nDream journal: nothing non-obvious surfaced.");
+  runtime.setResponse("SCORE-MEMORIES-V1", "NO_SCORES\n");
   runtime.setResponse("Review the past week's conversations", "no recommendations");
   // #1912: the final review finds no faults and proposes acceptance. Runs
   // with failed steps still settle by the code-owned ceiling (partial /

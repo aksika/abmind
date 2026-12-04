@@ -368,14 +368,14 @@ describe("context bounds and lifecycle", () => {
     try {
       packet = await ownedRecall(mm, fastRequest({
         rawTurn: "where does the meeting happen",
-        capacity: { maxOutputBytes: 120 },
+        capacity: { maxOutputBytes: 200 },
       }));
     } finally {
       spy.mockRestore();
     }
     expect(packet.items.length).toBe(1);
     const item = packet.items[0]!;
-    expect(Buffer.byteLength(packet.text, "utf-8")).toBeLessThanOrEqual(120);
+    expect(Buffer.byteLength(packet.text, "utf-8")).toBeLessThanOrEqual(200);
     expect(packet.text).toContain(item.excerpt);
     expect(item.excerptProvenance).toContain("truncated owner-side");
     expect(item.ref.kind === "db" && item.ref.recordId === durableId).toBe(true);

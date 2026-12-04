@@ -365,6 +365,7 @@ describe("private.lifecycle* RPCs", () => {
         contentEn: "fact",
         contentOriginal: "fact",
         memoryType: "fact",
+        emotionScore: 0,
       }, "key-store-1"),
       makeContext(),
     );

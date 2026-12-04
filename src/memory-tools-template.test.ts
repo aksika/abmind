@@ -22,8 +22,13 @@ const template = readFileSync(TEMPLATE_PATH, "utf-8");
 
 describe("shipped memory-tools guidance (#1977)", () => {
   it("documents the current CLI store contract", () => {
-    const storeLine = template.split("\n").find((line) => line.startsWith("abmind store "));
-    if (storeLine === undefined) throw new Error("memory-tools.md has no CLI store example");
+    const lines = template.split("\n");
+    const start = lines.findIndex((line) => line.startsWith("abmind store "));
+    if (start === -1) throw new Error("memory-tools.md has no CLI store example");
+    let storeLine = lines[start] ?? "";
+    for (let i = start; storeLine.trimEnd().endsWith("\\") && i + 1 < lines.length; i++) {
+      storeLine = `${storeLine.trimEnd().slice(0, -1)} ${lines[i + 1] ?? ""}`;
+    }
     for (const flag of ["--translated", "--original", "--memory-type", "--emotion-score", "--user-id"]) {
       expect(storeLine).toContain(flag);
     }

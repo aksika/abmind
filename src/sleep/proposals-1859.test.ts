@@ -31,6 +31,7 @@ import { readReceipts, receiptPath } from "./receipts.js";
 import { applyExtractionBatch, renderExtractionPrompt, runExtractionBatch, pruneFrozenExtractionDecisions } from "./extraction-proposals.js";
 import type { OfferedMessage } from "./extraction-proposals.js";
 import { setupTestEnv } from "./test-harness.js";
+import { storeDurable } from "../personal-durable.js";
 import { runSleepCycle } from "./orchestrator.js";
 import type { SleepRunOptions, SleepRuntime } from "./contracts.js";
 
@@ -92,12 +93,12 @@ describe("#1905 frozen extraction recovery", () => {
         principal: OWNER, step: "extract-memories", priorRunId: null,
         dailyContent: "summary", batch, continuation: false };
       const first = await runExtractionBatch({ ...base, runId: "day-1", send: async () =>
-        'PROPOSE_STORE srcmsg=7 type=preference text="The user prefers tea."\nPROPOSE_STORE srcmsg=7 type=fact text="The user works remotely."' });
+        'PROPOSE_STORE emotion=0 srcmsg=7 type=preference text="The user prefers tea."\nPROPOSE_STORE emotion=0 srcmsg=7 type=fact text="The user works remotely."' });
       expect(first.unhandled).toEqual([8]);
       const second = await runExtractionBatch({ ...base, runId: "day-2", send: async (prompt) => {
         expect(prompt).not.toContain("[src=7]");
         expect(prompt).toContain("[src=8]");
-        return 'PROPOSE_STORE srcmsg=8 type=fact text="The user cycles to the office."';
+        return 'PROPOSE_STORE emotion=0 srcmsg=8 type=fact text="The user cycles to the office."';
       } });
       expect(second.unhandled).toEqual([]);
       const third = await runExtractionBatch({ ...base, runId: "day-3", send: async () => {
@@ -142,7 +143,7 @@ describe("#1905 frozen extraction recovery", () => {
         principal: OWNER, step: "extract-memories", priorRunId: null,
         dailyContent: "summary", batch: [batch[0]!], continuation: false };
       for (const response of [
-        'KNOWLEDGE_ADD file=core_facts.md\nPROPOSE_STORE srcmsg=7 type=fact text="Example inside a body"\nEND_KNOWLEDGE',
+        'KNOWLEDGE_ADD file=core_facts.md\nPROPOSE_STORE emotion=0 srcmsg=7 type=fact text="Example inside a body"\nEND_KNOWLEDGE',
         Array.from({ length: 101 }, (_, i) => `DECLINE srcmsg=7 reason="chatter ${i}"`).join("\n"),
       ]) {
         await expect(runExtractionBatch({ ...base, runId: "invalid", send: async () => response })).rejects.toThrow();
@@ -165,7 +166,7 @@ describe("#1905 frozen extraction recovery", () => {
         dailyContent: "summary", batch: [batch[0]!], continuation: false };
       mkdirSync(receiptPath(dir, "interrupted"), { recursive: true });
       await expect(runExtractionBatch({ ...base, runId: "interrupted", send: async () =>
-        'PROPOSE_STORE srcmsg=7 type=preference text="The user prefers tea."\nPROPOSE_STORE srcmsg=7 type=fact text="The user works remotely."' })).rejects.toThrow();
+        'PROPOSE_STORE emotion=0 srcmsg=7 type=preference text="The user prefers tea."\nPROPOSE_STORE emotion=0 srcmsg=7 type=fact text="The user works remotely."' })).rejects.toThrow();
       rmSync(receiptPath(dir, "interrupted"), { recursive: true });
       const retry = await runExtractionBatch({ ...base, runId: "next-day", send: async () => {
         throw new Error("Persisted decisions must survive a missing receipt");
@@ -188,7 +189,7 @@ describe("#1859 candidate boundary", () => {
       snapshot.sources.set(7, "user said something durable");
       const applied = await applyProposals(
         { db, sleepData, memoryDir: dir, snapshot, alreadyAccepted: new Map() },
-        'PROPOSE_STORE srcmsg=999 type=fact text="unshown source"',
+        'PROPOSE_STORE emotion=0 srcmsg=999 type=fact text="unshown source"',
       );
       expect(applied.receipts).toHaveLength(1);
       expect(applied.receipts[0]!.disposition).toBe("rejected");
@@ -249,7 +250,7 @@ describe("#1859 candidate boundary", () => {
     const { dir, cleanup } = makeDir();
     try {
       const sleepData = new SleepDataAccess(db, OWNER);
-      const response = 'PROPOSE_STORE srcmsg=7 type=fact text="the durable fact"';
+      const response = 'PROPOSE_STORE emotion=0 srcmsg=7 type=fact text="the durable fact"';
 
       // Run A applies the store and persists its receipt.
       const first = snapshotFor(db, "extract-memories", ["store", "decline"]);
@@ -288,7 +289,7 @@ describe("#1859 candidate boundary", () => {
       snapshot.sources.set(7, "user said something durable");
       const applied = await applyProposals(
         { db, sleepData, memoryDir: dir, snapshot, alreadyAccepted: new Map() },
-        'PROPOSE_STORE srcmsg=7 type=fact text="the durable fact"\nPROPOSE_STORE srcmsg=7 type=fact text="the durable fact"',
+        'PROPOSE_STORE emotion=0 srcmsg=7 type=fact text="the durable fact"\nPROPOSE_STORE emotion=0 srcmsg=7 type=fact text="the durable fact"',
       );
       expect(applied.receipts).toHaveLength(2);
       expect(applied.receipts[1]!.reason).toContain("duplicate");
@@ -297,7 +298,7 @@ describe("#1859 candidate boundary", () => {
       // application that did not happen.
       const rejected = await applyProposals(
         { db, sleepData, memoryDir: dir, snapshot, alreadyAccepted: new Map() },
-        'PROPOSE_STORE srcmsg=999 type=fact text="unknown source"\nPROPOSE_STORE srcmsg=999 type=fact text="unknown source"',
+        'PROPOSE_STORE emotion=0 srcmsg=999 type=fact text="unknown source"\nPROPOSE_STORE emotion=0 srcmsg=999 type=fact text="unknown source"',
       );
       expect(rejected.receipts).toHaveLength(2);
       expect(rejected.receipts[0]!.disposition).toBe("rejected");
@@ -400,9 +401,9 @@ describe("#1967 per-purpose extraction input", () => {
           { id: 22, role: "user", content: "I prefer tea in the mornings.", ts: 200, purpose: "conversation" },
         ],
         response: [
-          'PROPOSE_STORE srcmsg=21 type=decision text="The scheduler uses a queue-backed timer."',
-          'PROPOSE_STORE srcmsg=21 type=preference text="The user loves their team."',
-          'PROPOSE_STORE srcmsg=22 type=preference text="The user prefers tea in the mornings."',
+          'PROPOSE_STORE emotion=0 srcmsg=21 type=decision text="The scheduler uses a queue-backed timer."',
+          'PROPOSE_STORE emotion=0 srcmsg=21 type=preference text="The user loves their team."',
+          'PROPOSE_STORE emotion=0 srcmsg=22 type=preference text="The user prefers tea in the mornings."',
         ].join("\n"),
       });
       expect(result.unhandled).toEqual([]);
@@ -446,7 +447,7 @@ describe("#1859 extraction dispositions", () => {
       const result = await applyExtractionBatch({
         db, sleepData, memoryDir: dir, runId: RUN, step: "extract-memories", principal: OWNER,
         batch: [offered(11, "user likes tea")],
-        response: 'PROPOSE_STORE srcmsg=99 type=fact text="invented"',
+        response: 'PROPOSE_STORE emotion=0 srcmsg=99 type=fact text="invented"',
       });
       expect(result.unhandled).toEqual([11]);
       expect(db.prepare("SELECT COUNT(*) AS c FROM long_term_memories").get()).toEqual({ c: 0 });
@@ -596,5 +597,48 @@ describe("#1859 proposal-only fail-closed", () => {
       // Steps before extraction may call the model; the fenced step must not.
       expect(env.runtime.callCount()).toBeGreaterThanOrEqual(before);
     } finally { env.cleanup(); }
+  });
+});
+
+describe("#1980 score-memories proposal", () => {
+  it("fills only empty metadata without changing revision", async () => {
+    const db = readyDbWithMessages([]);
+    const stored = storeDurable(db, {
+      userId: OWNER,
+      memoryType: "fact",
+      content: "User ships TypeScript on Fridays",
+      authority: "inference",
+      authorityBasis: "source",
+      evidence: [{ kind: "direct", ref: "direct", excerpt: "User ships TypeScript on Fridays", classification: 1 }],
+      actorId: "sleep:test",
+    });
+    const snapshot = snapshotFor(db, "score-memories", ["score"]);
+    snapshot.shown.set(stored.id, stored.revision);
+    const { dir, cleanup } = makeDir();
+    try {
+      const applied = await applyProposals(
+        { db, sleepData: new SleepDataAccess(db, OWNER), memoryDir: dir, snapshot, alreadyAccepted: new Map() },
+        `SCORE_MEMORY id=${stored.id} emotion=4 tags="pride,joy" confidence=5 topic="coding" keywords="typescript,friday" importance="technical"`,
+      );
+      expect(applied.receipts[0]?.disposition).toBe("accepted");
+      const row = db.prepare(
+        "SELECT emotion_score, emotion_tags, confidence, topic, keywords, importance_flags, revision, semantic_revision FROM long_term_memories WHERE id = ?",
+      ).get(stored.id) as Record<string, unknown>;
+      expect(row).toMatchObject({
+        emotion_score: 4, confidence: 5, topic: "coding", revision: 1, semantic_revision: 1,
+      });
+      expect(JSON.parse(row["emotion_tags"] as string)).toEqual(["pride", "joy"]);
+      expect(JSON.parse(row["keywords"] as string)).toEqual(["typescript", "friday"]);
+      expect(JSON.parse(row["importance_flags"] as string)).toEqual(["technical"]);
+
+      const again = await applyProposals(
+        { db, sleepData: new SleepDataAccess(db, OWNER), memoryDir: dir, snapshot, alreadyAccepted: new Map() },
+        `SCORE_MEMORY id=${stored.id} emotion=2`,
+      );
+      expect(again.receipts[0]?.disposition).toBe("declined");
+      const after = db.prepare("SELECT emotion_score, revision FROM long_term_memories WHERE id = ?").get(stored.id) as
+        { emotion_score: number; revision: number };
+      expect(after).toEqual({ emotion_score: 4, revision: 1 });
+    } finally { cleanup(); db.close(); }
   });
 });

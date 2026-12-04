@@ -105,7 +105,7 @@ describe("#1968 reference harness journey", () => {
 
     // 2. A durable memory through the shared store tool.
     const stored = await handleMemoryStoreTool(
-      { text: "The harbor ferry leaves at noon", memoryType: "fact" },
+      { text: "The harbor ferry leaves at noon", memoryType: "fact", emotionScore: 0 },
       { client, identity: identity() },
     );
     expect(stored.ok).toBe(true);
@@ -124,7 +124,7 @@ describe("#1968 reference harness journey", () => {
 
     // 4. Manual recall through the shared tool is explicit.
     const manual = await handleMemoryRecallTool(
-      { query: "harbor ferry" },
+      { keywords: ["harbor", "ferry"] },
       { client, identity: identity({ executionId: "turn-manual" }) },
     );
     expect(manual.ok).toBe(true);

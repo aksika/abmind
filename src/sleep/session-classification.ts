@@ -12,6 +12,8 @@
  * test file compares them over the same ids.
  */
 
+import { MEMORY_TYPE_REGISTRY } from "../mem-types.js";
+
 export type SessionPurpose = "conversation" | "work";
 
 /** Owner-owned storage prefix for work-purpose conversations. */
@@ -76,7 +78,10 @@ export function scopeOfSession(sessionId: string | null | undefined): "A" | "C" 
 /** Durable memory types a work-purpose source may yield: technical lessons
  *  and decisions only. Owner-side enforcement of the Dreamy work policy; the
  *  prompt guidance alone would let a model store personal facts from work. */
-const WORK_DURABLE_TYPES: ReadonlySet<string> = new Set(["decision", "lesson"]);
+/** #1980: work-source types come from the one registry. */
+const WORK_DURABLE_TYPES: ReadonlySet<string> = new Set(
+  Object.entries(MEMORY_TYPE_REGISTRY).filter(([, rules]) => rules.workSource).map(([type]) => type),
+);
 
 /** Whether a durable of `memoryType` may be learned from a `purpose` source. */
 export function isDurableTypeAllowedForPurpose(purpose: SessionPurpose, memoryType: string): boolean {

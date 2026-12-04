@@ -15,17 +15,26 @@ import { CONSUMED_SESSION_SQL, scopeOfSession } from "./session-classification.j
 import type { SleepState } from "./state.js";
 import { writeDailyFile } from "./sleep-daily-summary.js";
 import type { MemoryConfig } from "../memory-config.js";
+import { SLEEP_EXTRACTION_MEMORY_TYPES, type SleepExtractionMemoryType } from "../mem-types.js";
+import { acceptedEmotionTags, acceptedImportanceFlags, isValidConfidence, isValidEmotionScore } from "../personal-metadata.js";
 
 const TAG = "sleep-native";
 
-type MemoryType = "fact" | "decision" | "preference" | "event" | "lesson" | "observation";
+type MemoryType = SleepExtractionMemoryType;
 
-const VALID_TYPES = new Set<MemoryType>(["fact", "decision", "preference", "event", "lesson", "observation"]);
+const VALID_TYPES: ReadonlySet<string> = new Set(SLEEP_EXTRACTION_MEMORY_TYPES);
 
 export interface NativeMemory {
   content_en: string;
   content_original?: string;
   memory_type: MemoryType;
+  emotion_score?: number;
+  emotion_tags?: string;
+  emotion_context?: string;
+  confidence?: number;
+  topic?: string;
+  keywords?: string;
+  importance?: string;
 }
 
 export interface NativePayload {
@@ -76,13 +85,29 @@ export function parseNativePayload(raw: string): { ok: true; payload: NativePayl
     if (typeof m["content_en"] !== "string" || !m["content_en"].trim()) {
       return { ok: false, error: `memories[${i}]: missing or empty 'content_en'` };
     }
-    if (typeof m["memory_type"] !== "string" || !VALID_TYPES.has(m["memory_type"] as MemoryType)) {
+    if (typeof m["memory_type"] !== "string" || !VALID_TYPES.has(m["memory_type"])) {
       return { ok: false, error: `memories[${i}]: invalid memory_type '${String(m["memory_type"])}' — expected: ${[...VALID_TYPES].join(", ")}` };
+    }
+    if (m["emotion_score"] !== undefined && !isValidEmotionScore(m["emotion_score"])) {
+      return { ok: false, error: `memories[${i}]: emotion_score must be an integer from -5 to 5` };
+    }
+    if (m["confidence"] !== undefined && !isValidConfidence(m["confidence"])) {
+      return { ok: false, error: `memories[${i}]: confidence must be an integer from 1 to 5` };
+    }
+    if (m["emotion_tags"] !== undefined && typeof m["emotion_tags"] !== "string") {
+      return { ok: false, error: `memories[${i}]: emotion_tags must be a comma-separated string` };
     }
     memories.push({
       content_en: m["content_en"].trim(),
       content_original: typeof m["content_original"] === "string" ? m["content_original"].trim() : undefined,
       memory_type: m["memory_type"] as MemoryType,
+      ...(typeof m["emotion_score"] === "number" ? { emotion_score: m["emotion_score"] } : {}),
+      ...(typeof m["emotion_tags"] === "string" ? { emotion_tags: m["emotion_tags"] } : {}),
+      ...(typeof m["emotion_context"] === "string" ? { emotion_context: m["emotion_context"].trim() } : {}),
+      ...(typeof m["confidence"] === "number" ? { confidence: m["confidence"] } : {}),
+      ...(typeof m["topic"] === "string" ? { topic: m["topic"].trim() } : {}),
+      ...(typeof m["keywords"] === "string" ? { keywords: m["keywords"] } : {}),
+      ...(typeof m["importance"] === "string" ? { importance: m["importance"] } : {}),
     });
   }
 
@@ -250,7 +275,17 @@ export async function runNativeApply(opts: {
       step: "native",
       watermarkTs: priorWatermark,
       coveredThroughTs,
-      proposals: payload.memories.map((m) => ({ memoryType: m.memory_type, content: m.content_en })),
+      proposals: payload.memories.map((m) => ({
+        memoryType: m.memory_type,
+        content: m.content_en,
+        ...(m.emotion_score !== undefined ? { emotionScore: m.emotion_score } : {}),
+        ...(m.emotion_tags !== undefined ? { emotionTags: acceptedEmotionTags(m.emotion_tags.split(",")).accepted } : {}),
+        ...(m.emotion_context !== undefined ? { emotionContext: m.emotion_context } : {}),
+        ...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
+        ...(m.topic !== undefined ? { topic: m.topic } : {}),
+        ...(m.keywords !== undefined ? { keywords: m.keywords.split(",").map((k) => k.trim()).filter(Boolean) } : {}),
+        ...(m.importance !== undefined ? { importanceFlags: acceptedImportanceFlags(m.importance.split(",")) } : {}),
+      })),
       embeddingProvider: memory.getEmbeddingProvider(),
     });
     memoriesStored = settled.promoted;

@@ -53,17 +53,4 @@ describe("Memory Darwinism", () => {
       expect(sealed.params.classification).toBe(3);
     });
   });
-
-  describe("trust + integrity + credibility fields", () => {
-    it("parseArgs handles --trust --integrity --credibility", () => {
-      const raw = parseArgs(["node", "store",
-        "--content-en", "test", "--content-original", "teszt",
-        "--memory-type", "fact", "--emotion-score", "0", "--chat-id", "123",
-        "--trust", "1", "--integrity", "3", "--credibility", "4",
-      ]);
-      expect(raw.trust).toBe("1");
-      expect(raw.integrity).toBe("3");
-      expect(raw.credibility).toBe("4");
-    });
-  });
 });

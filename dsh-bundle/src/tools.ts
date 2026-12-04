@@ -17,12 +17,14 @@ import type {} from "@deepseek-ai/dsh-shell-env";
 import type {} from "@deepseek-ai/dsh-sandbox-policy";
 import type {} from "@deepseek-ai/dsh-working-directory";
 import {
+  SHARED_TOOL_DEFINITIONS,
   handleMemoryRecallTool,
   handleMemoryStoreTool,
+  handleMemoryCorrectTool,
   handleSecretFindTool,
   resolveSealedSecretHandle,
 } from "abmind";
-import type { AbmindClient, SecretHandleStore, SharedToolResult } from "abmind";
+import type { AbmindClient, SecretHandleStore, SharedToolDefinition, SharedToolResult } from "abmind";
 import type { AbmindConnection, ConnectionLogger } from "abmind";
 import type { BundleRuntime } from "./runtime.js";
 
@@ -96,62 +98,51 @@ const TEXT_OUTPUT = {
   render: (_args: unknown, value: string): ContentBlock[] => [{ type: "text", text: value }],
 } as const;
 
+/**
+ * Map a shared JSON-schema definition to dsh's parameter descriptor grammar.
+ * The definitions stay the one source; this module owns no copy.
+ */
+function parametersFromDefinition(definition: SharedToolDefinition): Record<string, unknown> {
+  const schema = definition.inputSchema as {
+    properties?: Record<string, Record<string, unknown>>;
+    required?: readonly string[];
+  };
+  const required = new Set(schema.required ?? []);
+  const parameters: Record<string, unknown> = {};
+  for (const [name, property] of Object.entries(schema.properties ?? {})) {
+    parameters[name] = {
+      type: property["type"],
+      ...(typeof property["description"] === "string" ? { description: property["description"] } : {}),
+      ...(required.has(name) ? { required: true } : {}),
+      ...(Array.isArray(property["enum"]) ? { enum: property["enum"] } : {}),
+      ...(property["items"] !== undefined ? { items: property["items"] } : {}),
+      ...(property["type"] === "object" ? { additionalProperties: property["additionalProperties"] ?? true } : {}),
+    };
+  }
+  return parameters;
+}
+
 export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
-  const recall = defineTool({
-    name: "memory_recall",
-    description: "Search the owner's long-term memory deliberately. Returns the owner-rendered recall packet.",
-    parameters: {
-      query: { type: "string", required: true, description: "What to recall, in the owner's words." },
-      profile: {
-        type: "string",
-        enum: ["recall_fast", "recall_normal", "recall_full"],
-        description: "Recall depth; defaults to recall_normal.",
-      },
-      limit: { type: "integer", description: "Maximum items, 1-50." },
-    },
+  const sharedTools = SHARED_TOOL_DEFINITIONS.map((definition) => defineTool({
+    name: definition.name,
+    description: definition.description,
+    parameters: parametersFromDefinition(definition),
     output: TEXT_OUTPUT,
     async execute(args, exec) {
       const { identity } = deps.runtime.identityFor(requireAgent(exec));
       const client = await requireClient(deps);
-      return unwrap(await handleMemoryRecallTool(args, { client, identity })).text;
+      switch (definition.name) {
+        case "memory_recall":
+          return unwrap(await handleMemoryRecallTool(args, { client, identity })).text;
+        case "memory_store":
+          return JSON.stringify(unwrap(await handleMemoryStoreTool(args, { client, identity })), null, 2);
+        case "memory_correct":
+          return JSON.stringify(unwrap(await handleMemoryCorrectTool(args, { client, identity })), null, 2);
+        case "secret_find":
+          return JSON.stringify(unwrap(await handleSecretFindTool(args, { client, identity }, deps.secretStore)), null, 2);
+      }
     },
-  });
-
-  const store = defineTool({
-    name: "memory_store",
-    description: "Store one durable memory. There is no store quota; class-3 sealed stores are main-origin only.",
-    parameters: {
-      text: { type: "string", required: true, description: "The memory to store." },
-      original: { type: "string", description: "The owner's original wording; defaults to text." },
-      memoryType: {
-        type: "string",
-        enum: ["fact", "decision", "preference", "event", "lesson", "feedback", "story", "secret"],
-      },
-      classification: { type: "integer", description: "0-3; 3 is a sealed secret and needs sealedLabel." },
-      sealedLabel: { type: "string", description: "Required for class 3: the label shown to the model." },
-    },
-    output: TEXT_OUTPUT,
-    async execute(args, exec) {
-      const { identity } = deps.runtime.identityFor(requireAgent(exec));
-      const client = await requireClient(deps);
-      return JSON.stringify(unwrap(await handleMemoryStoreTool(args, { client, identity })), null, 2);
-    },
-  });
-
-  const find = defineTool({
-    name: "secret_find",
-    description: "Find sealed secret labels. Returns opaque handles only; plaintext never reaches the model. Local transport and main origin only.",
-    parameters: {
-      query: { type: "string", required: true, description: "Label text to search for." },
-      limit: { type: "integer", description: "Maximum handles, 1-25." },
-    },
-    output: TEXT_OUTPUT,
-    async execute(args, exec) {
-      const { identity } = deps.runtime.identityFor(requireAgent(exec));
-      const client = await requireClient(deps);
-      return JSON.stringify(unwrap(await handleSecretFindTool(args, { client, identity }, deps.secretStore)), null, 2);
-    },
-  });
+  }));
 
   const secretExec = defineTool({
     name: "secret_exec",
@@ -203,7 +194,7 @@ export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
     },
   });
 
-  return [recall, store, find, secretExec];
+  return [...sharedTools, secretExec];
 }
 
 async function resolveSecretEnvironment(

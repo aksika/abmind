@@ -19,10 +19,25 @@ import type { MemoryConfig } from "../memory-config.js";
 
 const TAG = "sleep-basic";
 
-const VALID_TYPES = new Set(["fact", "decision", "preference", "event", "lesson", "observation"]);
+import { SLEEP_EXTRACTION_MEMORY_TYPES, type SleepExtractionMemoryType } from "../mem-types.js";
+import { acceptedEmotionTags, acceptedImportanceFlags, isValidConfidence, isValidEmotionScore } from "../personal-metadata.js";
+
+const VALID_TYPES: ReadonlySet<string> = new Set(SLEEP_EXTRACTION_MEMORY_TYPES);
 
 /** Memory types accepted by the Basic prompt's `[type]` prefix. */
-type MemoryType = "fact" | "decision" | "preference" | "event" | "lesson" | "observation";
+type MemoryType = SleepExtractionMemoryType;
+
+interface BasicMemory {
+  type: MemoryType;
+  content: string;
+  emotionScore?: number;
+  emotionTags?: string[];
+  emotionContext?: string;
+  confidence?: number;
+  topic?: string;
+  keywords?: string[];
+  importanceFlags?: string[];
+}
 
 export interface BasicOpts {
   runtime: SleepRuntime;
@@ -131,7 +146,17 @@ export async function runBasicCycle(opts: BasicOpts): Promise<BasicResult> {
       step: "basic",
       watermarkTs: startMs - 1,
       coveredThroughTs: endMs,
-      proposals: parsed.memories.map((m) => ({ memoryType: m.type, content: m.content })),
+      proposals: parsed.memories.map((m) => ({
+        memoryType: m.type,
+        content: m.content,
+        ...(m.emotionScore !== undefined ? { emotionScore: m.emotionScore } : {}),
+        ...(m.emotionTags !== undefined ? { emotionTags: m.emotionTags } : {}),
+        ...(m.emotionContext !== undefined ? { emotionContext: m.emotionContext } : {}),
+        ...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
+        ...(m.topic !== undefined ? { topic: m.topic } : {}),
+        ...(m.keywords !== undefined ? { keywords: m.keywords } : {}),
+        ...(m.importanceFlags !== undefined ? { importanceFlags: m.importanceFlags } : {}),
+      })),
       embeddingProvider: memory.getEmbeddingProvider(),
     });
     memoriesStored = settled.promoted;
@@ -155,7 +180,7 @@ export async function runBasicCycle(opts: BasicOpts): Promise<BasicResult> {
 interface ParsedResponse {
   ok: boolean;
   daily: string;
-  memories: Array<{ type: MemoryType; content: string }>;
+  memories: BasicMemory[];
   error?: string;
 }
 
@@ -181,22 +206,63 @@ export function parseBasicResponse(raw: string, warnings: string[]): ParsedRespo
   if (!daily) return { ok: false, daily: "", memories: [], error: "Empty ===DAILY=== section" };
 
   const memoriesRaw = stripped.slice(memoriesStart + "===MEMORIES===".length, endMarker).trim();
-  const memories: Array<{ type: MemoryType; content: string }> = [];
+  const memories: BasicMemory[] = [];
   if (memoriesRaw) {
     for (const line of memoriesRaw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const match = trimmed.match(/^\[([a-z]+)\]\s+(.+)$/);
+      const match = trimmed.match(/^\[([a-z_]+)\]\s+(.+)$/);
       if (!match) {
         warnings.push(`Malformed memory line (no [type] prefix): ${trimmed.slice(0, 80)}`);
         continue;
       }
-      const [, type, content] = match;
+      const [, type, body] = match;
       if (!VALID_TYPES.has(type!)) {
         warnings.push(`Unknown memory type '[${type}]' — skipping line`);
         continue;
       }
-      memories.push({ type: type as MemoryType, content: content!.trim() });
+      const [contentPart, metadataPart] = body!.split("||", 2);
+      const content = (contentPart ?? "").trim();
+      if (!content) {
+        warnings.push(`Empty memory content for type [${type}] — skipping line`);
+        continue;
+      }
+      const memory: BasicMemory = { type: type as MemoryType, content };
+      if (metadataPart !== undefined) {
+        const args = new Map<string, string>();
+        const re = /([a-z_]+)=("(?:[^"\\]|\\.)*"|\S+)/gi;
+        let arg: RegExpExecArray | null;
+        while ((arg = re.exec(metadataPart)) !== null) {
+          let value = arg[2] ?? "";
+          if (value.startsWith('"')) {
+            try { value = JSON.parse(value) as string; } catch { continue; }
+          }
+          args.set((arg[1] ?? "").toLowerCase(), value);
+        }
+        const emotion = args.get("emotion");
+        if (emotion !== undefined) {
+          const score = /^-?\d+$/.test(emotion) ? Number(emotion) : Number.NaN;
+          if (isValidEmotionScore(score)) memory.emotionScore = score;
+          else warnings.push(`Invalid emotion '${emotion}' — dropped`);
+        }
+        const tags = args.get("tags");
+        if (tags !== undefined) memory.emotionTags = acceptedEmotionTags(tags.split(",")).accepted;
+        const context = args.get("context");
+        if (context !== undefined) memory.emotionContext = context.slice(0, 300);
+        const confidence = args.get("confidence");
+        if (confidence !== undefined) {
+          const value = /^\d+$/.test(confidence) ? Number(confidence) : Number.NaN;
+          if (isValidConfidence(value)) memory.confidence = value;
+          else warnings.push(`Invalid confidence '${confidence}' — dropped`);
+        }
+        const topic = args.get("topic");
+        if (topic !== undefined) memory.topic = topic.trim().toLowerCase().slice(0, 64);
+        const keywords = args.get("keywords");
+        if (keywords !== undefined) memory.keywords = keywords.split(",").map((k) => k.trim()).filter(Boolean).slice(0, 12);
+        const importance = args.get("importance");
+        if (importance !== undefined) memory.importanceFlags = acceptedImportanceFlags(importance.split(","));
+      }
+      memories.push(memory);
     }
   }
 

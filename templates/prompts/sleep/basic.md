@@ -8,5 +8,7 @@ Return your output in exactly this format, no preamble, no explanation:
 ===DAILY===
 <3-5 paragraph narrative summary: what was discussed, decisions made, emotional tone, open threads>
 ===MEMORIES===
-<one memorable item per line, prefixed by type: [fact] / [decision] / [preference] / [event] / [lesson]>
+<one memorable item per line: [type] content || emotion=<n> tags=<a,b> context=<why> confidence=<1..5> topic=<topic> keywords=<a,b> importance=<flag,flag>>
+Types: [fact] / [decision] / [preference] / [event] / [lesson] / [goal] / [observation]
+The metadata after || is optional except emotion, which is required for personal memories (-5..+5; 0 is neutral).
 ===END===

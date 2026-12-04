@@ -580,8 +580,8 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
         evidence: [{ kind: "user_message", ref: String(u), excerpt: "I prefer tea", classification: 1 }],
       },
     ], "sleep:test");
-    const row = db.prepare("SELECT provenance FROM long_term_memories WHERE id = ?").get(promoted!.durableId) as { provenance: string };
-    expect((JSON.parse(row.provenance) as { topic?: unknown }).topic).toBe("drinks");
+    const row = db.prepare("SELECT topic FROM long_term_memories WHERE id = ?").get(promoted!.durableId) as { topic: string };
+    expect(row.topic).toBe("drinks");
   });
 
   it("matches promotion idempotency to the exact episode, not numeric prefixes", () => {

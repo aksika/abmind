@@ -16,9 +16,19 @@
 import { redactSecrets } from "../redact-secrets.js";
 import type { ExecutionIdentity, ToolSummary } from "./types.js";
 
-/** One execution's pending summaries, insertion-ordered for stable output. */
+/** #1980: a memory_correct held until the owner's turn completes. */
+export interface PendingCorrection {
+  ref: string;
+  action: "correct" | "scope" | "close";
+  text?: string;
+  scope?: Record<string, unknown>;
+  outcome?: string;
+}
+
+/** One execution's pending summaries and corrections, insertion-ordered. */
 interface PendingExecution {
   summaries: ToolSummary[];
+  corrections: PendingCorrection[];
 }
 
 interface SessionRecord {
@@ -36,6 +46,7 @@ export interface HostSessionStateOptions {
   readonly maxExecutionsPerSession?: number;
   readonly maxSummariesPerExecution?: number;
   readonly maxSummaryBytes?: number;
+  readonly maxCorrectionsPerExecution?: number;
 }
 
 export const HOST_SESSION_IDLE_MS = 30 * 60_000;
@@ -43,6 +54,7 @@ export const HOST_SESSION_MAX_SESSIONS = 512;
 export const HOST_SESSION_MAX_EXECUTIONS = 64;
 export const HOST_SESSION_MAX_SUMMARIES = 32;
 export const HOST_SESSION_MAX_SUMMARY_BYTES = 1024;
+export const HOST_SESSION_MAX_CORRECTIONS = 8;
 
 const SESSION_SEPARATOR = "\u0000";
 
@@ -57,6 +69,7 @@ export class HostSessionStateStore {
   private readonly maxExecutionsPerSession: number;
   private readonly maxSummariesPerExecution: number;
   private readonly maxSummaryBytes: number;
+  private readonly maxCorrectionsPerExecution: number;
   private readonly sessions = new Map<string, SessionRecord>();
 
   constructor(options: HostSessionStateOptions = {}) {
@@ -66,6 +79,7 @@ export class HostSessionStateStore {
     this.maxExecutionsPerSession = options.maxExecutionsPerSession ?? HOST_SESSION_MAX_EXECUTIONS;
     this.maxSummariesPerExecution = options.maxSummariesPerExecution ?? HOST_SESSION_MAX_SUMMARIES;
     this.maxSummaryBytes = options.maxSummaryBytes ?? HOST_SESSION_MAX_SUMMARY_BYTES;
+    this.maxCorrectionsPerExecution = options.maxCorrectionsPerExecution ?? HOST_SESSION_MAX_CORRECTIONS;
   }
 
   /** Read without creating. Expired sessions are never returned. */
@@ -111,7 +125,7 @@ export class HostSessionStateStore {
         const oldest = record.executions.keys().next();
         if (!oldest.done) record.executions.delete(oldest.value);
       }
-      execution = { summaries: [] };
+      execution = { summaries: [], corrections: [] };
       record.executions.set(executionId, execution);
     }
     if (execution.summaries.length >= this.maxSummariesPerExecution) {
@@ -135,18 +149,56 @@ export class HostSessionStateStore {
     record.lastAccess = this.now();
     const execution = record.executions.get(executionId);
     if (!execution) return [];
-    record.executions.delete(executionId);
-    return [...execution.summaries];
+    const summaries = [...execution.summaries];
+    execution.summaries = [];
+    if (execution.corrections.length === 0) record.executions.delete(executionId);
+    return summaries;
   }
 
-  /** Drop every held summary for one execution without returning them. */
+  /** Hold one pending correction for an execution. */
+  holdCorrection(
+    identity: ExecutionIdentity,
+    executionId: string,
+    correction: PendingCorrection,
+  ): { held: boolean; count: number } {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    let execution = record.executions.get(executionId);
+    if (!execution) {
+      if (record.executions.size >= this.maxExecutionsPerSession) {
+        const oldest = record.executions.keys().next();
+        if (!oldest.done) record.executions.delete(oldest.value);
+      }
+      execution = { summaries: [], corrections: [] };
+      record.executions.set(executionId, execution);
+    }
+    if (execution.corrections.length >= this.maxCorrectionsPerExecution) {
+      return { held: false, count: execution.corrections.length };
+    }
+    execution.corrections.push(correction);
+    return { held: true, count: execution.corrections.length };
+  }
+
+  /** Copy and remove pending corrections for one execution. */
+  takeCorrections(identity: ExecutionIdentity, executionId: string): PendingCorrection[] {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    const execution = record.executions.get(executionId);
+    if (!execution) return [];
+    const corrections = [...execution.corrections];
+    execution.corrections = [];
+    if (execution.summaries.length === 0) record.executions.delete(executionId);
+    return corrections;
+  }
+
+  /** Drop every held summary/correction for one execution without returning them. */
   discardExecution(identity: ExecutionIdentity, executionId: string): number {
     const record = this.recordFor(identity);
     record.lastAccess = this.now();
     const execution = record.executions.get(executionId);
     if (!execution) return 0;
     record.executions.delete(executionId);
-    return execution.summaries.length;
+    return execution.summaries.length + execution.corrections.length;
   }
 
   /** Release all state for a session; returns discarded summary count. */
@@ -157,7 +209,9 @@ export class HostSessionStateStore {
     if (!record) return 0;
     this.sessions.delete(key);
     let discarded = 0;
-    for (const execution of record.executions.values()) discarded += execution.summaries.length;
+    for (const execution of record.executions.values()) {
+      discarded += execution.summaries.length + execution.corrections.length;
+    }
     return discarded;
   }
 

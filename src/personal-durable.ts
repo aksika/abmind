@@ -493,6 +493,12 @@ export function fillDurableMetadata(
     memoryId: number;
     expectedRevision?: number;
     metadata: DurableMetadata;
+    /** Backfill-only origin columns; each fills only when still empty. */
+    origin?: {
+      createdBy?: string | null;
+      editedBy?: string | null;
+      editedAt?: number | null;
+    };
   },
 ): { updated: boolean; changed: string[] } {
   requireReady(db);
@@ -519,6 +525,9 @@ export function fillDurableMetadata(
   fill("topic", metadata.topic, !current.topic?.trim());
   const keywordsEmpty = decodeStringList(current.keywords).length === 0;
   fill("keywords", metadata.keywords, keywordsEmpty);
+  fill("created_by", opts.origin?.createdBy ?? null, !current.created_by?.trim());
+  fill("edited_by", opts.origin?.editedBy ?? null, !current.edited_by?.trim());
+  fill("edited_at", opts.origin?.editedAt ?? null, current.edited_at === null);
   if (sets.length === 0) return { updated: false, changed: [] };
   const keywordsChanged = changed.includes("keywords");
   db.transaction(() => {

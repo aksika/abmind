@@ -47,10 +47,12 @@ export type { HostSessionStateOptions } from "./session-state.js";
 export {
   MEMORY_RECALL_TOOL,
   MEMORY_STORE_TOOL,
+  MEMORY_CORRECT_TOOL,
   SECRET_FIND_TOOL,
   SHARED_TOOL_DEFINITIONS,
   handleMemoryRecallTool,
   handleMemoryStoreTool,
+  handleMemoryCorrectTool,
   handleSecretFindTool,
   SecretHandleStore,
   resolveSealedSecretHandle,

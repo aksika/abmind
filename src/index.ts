@@ -262,8 +262,8 @@ export {
   HostSessionStateStore,
   HOST_SESSION_IDLE_MS, HOST_SESSION_MAX_SESSIONS, HOST_SESSION_MAX_EXECUTIONS,
   HOST_SESSION_MAX_SUMMARIES, HOST_SESSION_MAX_SUMMARY_BYTES,
-  MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL, SECRET_FIND_TOOL, SHARED_TOOL_DEFINITIONS,
-  handleMemoryRecallTool, handleMemoryStoreTool, handleSecretFindTool,
+  MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL, MEMORY_CORRECT_TOOL, SECRET_FIND_TOOL, SHARED_TOOL_DEFINITIONS,
+  handleMemoryRecallTool, handleMemoryStoreTool, handleMemoryCorrectTool, handleSecretFindTool,
   SecretHandleStore, resolveSealedSecretHandle, secretHandleEnvironmentVariable,
   SECRET_HANDLE_TTL_MS, SECRET_HANDLE_MAX,
 } from "./host-integration/index.js";

@@ -46,13 +46,6 @@ All configuration is via environment variables. Set them in `~/.abmind/config/.e
 | `RECALL_CONTEXT_DOW_BOOST` | `0.015` | Score boost for same day-of-week |
 | `RECALL_CONTEXT_TOPIC_BOOST` | `0.03` | Score boost for matching conversation topic |
 
-## ABM-L compression
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ABML_VERSION` | `plain` | Compression version: `plain`, `v0`, `v1`, `v2` |
-| `ABML_MIN_CHARS` | `100` | Minimum content length to apply compression |
-
 ## Context tiers (#348)
 
 | Variable | Default | Description |

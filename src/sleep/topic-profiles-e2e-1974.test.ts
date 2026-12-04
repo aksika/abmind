@@ -149,7 +149,7 @@ function canned(env: TestEnv): void {
     const ids = [...prompt.matchAll(/\[src=(\d+)\]/g)]
       .map((match) => parseInt(match[1]!, 10))
       .filter((id) => Number.isSafeInteger(id));
-    return ids.map((id) => `PROPOSE_STORE srcmsg=${id} type=fact text="seeded fact from src ${id}"`).join("\n");
+    return ids.map((id) => `PROPOSE_STORE emotion=0 srcmsg=${id} type=fact text="seeded fact from src ${id}"`).join("\n");
   });
   cannedQuietFencedResponses(env.runtime);
   env.runtime.setResponse("Mark small talk", "[]");

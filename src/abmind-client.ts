@@ -25,6 +25,7 @@ import type {
   CompleteTurnInput, CompleteTurnResult,
   ExplicitStoreInput, CheckpointInput, CheckpointResult,
   ObserveToolInput, ObserveToolResult, EndSessionInput, EndSessionResult,
+  CorrectMemoryInput, CorrectMemoryResult, ReactInput, ReactResult,
 } from "./host-integration/types.js";
 import type { ObservationInput, ObservationReceipt } from "./host-integration/observations.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
@@ -150,6 +151,10 @@ export interface AbmindLifecycleApi {
   observe(params: ObservationInput): Promise<ObservationReceipt>;
   observeTool(params: ObserveToolInput): Promise<ObserveToolResult>;
   endSession(params: EndSessionInput): Promise<EndSessionResult>;
+  /** #1980 — hold a correction for the current execution. */
+  correct(params: CorrectMemoryInput, idempotencyKey?: string): Promise<CorrectMemoryResult>;
+  /** #1980 — apply a reaction delta to supporting durables. */
+  react(params: ReactInput, idempotencyKey?: string): Promise<ReactResult>;
 }
 
 export interface AbmindSleepApi {
@@ -241,6 +246,8 @@ export class AbmindClient {
       observe: (p) => this.call("private.lifecycleObserve", p),
       observeTool: (p) => this.call("private.lifecycleObserveTool", p),
       endSession: (p) => this.call("private.lifecycleEndSession", p),
+      correct: (p, key) => this.call("private.lifecycleCorrect", p, key),
+      react: (p, key) => this.call("private.lifecycleReact", p, key),
     };
     this.sleep = {
       start: (m, l, f, key) => this.call("sleep.start", { mode: m, level: l, fresh: f }, key),

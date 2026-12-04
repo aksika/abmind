@@ -329,15 +329,15 @@ describe("createAbmindPiExtension", () => {
     await pi.emit("session_start", { type: "session_start", reason: "startup" }, context);
     await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "p", systemPrompt: "" }, context);
     const recall = pi.tools.find(tool => tool.name === "memory_recall")!;
-    await recall.execute("id", { query: "x" });
+    await recall.execute("id", { keywords: ["x"] });
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toMatchObject({ text: "RECALLED" });
   });
 
   it("registers the shared tools and refuses when memory is off", async () => {
     const { pi } = extension({ host: { session: () => ({ principalId: "owner", memory: false }) } });
-    expect(pi.tools.map(tool => tool.name).sort()).toEqual(["memory_recall", "memory_store", "secret_find"]);
+    expect(pi.tools.map(tool => tool.name).sort()).toEqual(["memory_correct", "memory_recall", "memory_store", "secret_find"]);
     const recall = pi.tools.find(tool => tool.name === "memory_recall")!;
-    await expect(recall.execute("id", { query: "x" })).rejects.toThrow("unavailable");
+    await expect(recall.execute("id", { keywords: ["x"] })).rejects.toThrow("unavailable");
   });
 });

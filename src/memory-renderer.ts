@@ -1,8 +1,8 @@
 /**
  * memory-renderer.ts — plain owner-facing memory lines (#1980).
  *
- * The retired ABM-L codec is gone. Every durable line is full English with a
- * readable metadata prefix; unknown fields are omitted.
+ * Every durable line is full English with a readable metadata prefix; unknown
+ * fields are omitted. There is no compressed wire codec.
  */
 
 import { localMonth } from "./local-time.js";

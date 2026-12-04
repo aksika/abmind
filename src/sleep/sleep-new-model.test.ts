@@ -208,7 +208,7 @@ describe("#1928 C8: step-04 proposals carry validated graph relations", () => {
       snapshot.sources.set(msgId, "Alice knows Bob in Paris");
       const applied = await applyProposals(
         { db, sleepData, memoryDir: "/tmp", snapshot, alreadyAccepted: new Map() },
-        `PROPOSE_STORE srcmsg=${msgId} type=fact text="Alice knows Bob in Paris" entities="Alice;Bob" relations="Alice|knows|Bob"`,
+        `PROPOSE_STORE emotion=0 srcmsg=${msgId} type=fact text="Alice knows Bob in Paris" entities="Alice;Bob" relations="Alice|knows|Bob"`,
       );
       expect(applied.receipts[0]?.disposition).toBe("accepted");
       const row = db.prepare(
@@ -226,7 +226,7 @@ describe("#1928 C8: step-04 proposals carry validated graph relations", () => {
       snapshot2.sources.set(msg2, "Carol works alone");
       const applied2 = await applyProposals(
         { db, sleepData, memoryDir: "/tmp", snapshot: snapshot2, alreadyAccepted: new Map() },
-        `PROPOSE_STORE srcmsg=${msg2} type=fact text="Carol works alone" entities="ThisEntityNameIsWayTooLongToBeValidBecauseItExceedsSixtyFourCharactersLimitXXX" relations="bad-relation-without-pipes"`,
+        `PROPOSE_STORE emotion=0 srcmsg=${msg2} type=fact text="Carol works alone" entities="ThisEntityNameIsWayTooLongToBeValidBecauseItExceedsSixtyFourCharactersLimitXXX" relations="bad-relation-without-pipes"`,
       );
       expect(applied2.receipts[0]?.disposition).toBe("accepted");
       const row2 = db.prepare(

@@ -66,12 +66,12 @@ function fakeClient(localTrust = true): {
 describe("#1968 shared tools", () => {
   it("memory_recall is an explicit owned recall", async () => {
     const { client, recall } = fakeClient();
-    const result = await handleMemoryRecallTool({ query: "deploy pipeline" }, { client, identity: identity() });
+    const result = await handleMemoryRecallTool({ keywords: ["deploy", "pipeline"] }, { client, identity: identity() });
     expect(result.ok).toBe(true);
     const request = recall.mock.calls[0]![0] as Record<string, unknown>;
     expect(request.intent).toBe("explicit");
     expect(request.profile).toBe("recall_normal");
-    expect(request.query).toEqual({ text: "deploy pipeline" });
+    expect(request.query).toEqual({ keywords: ["deploy", "pipeline"] });
   });
 
   it("memory_store refuses class 3 outside the main origin and accepts it from the main origin", async () => {
@@ -85,18 +85,28 @@ describe("#1968 shared tools", () => {
     expect(store).not.toHaveBeenCalled();
 
     const allowed = await handleMemoryStoreTool(
-      { text: "label", classification: 3, sealedLabel: "label" },
+      {
+        text: "label",
+        original: "hunter2",
+        classification: 3,
+        sealedLabel: "database password",
+        emotionScore: 1,
+      },
       { client, identity: identity() },
     );
     expect(allowed.ok).toBe(true);
-    expect(store).toHaveBeenCalledWith(expect.objectContaining({ classification: 3, sealedLabel: "label" }));
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ classification: 3, sealedLabel: "database password" }));
   });
 
-  it("memory_store has no quota and defaults to class 1", async () => {
+  it("memory_store has no quota, defaults to class 1, and reports dropped tags", async () => {
     const { client, store } = fakeClient();
-    const result = await handleMemoryStoreTool({ text: "a durable fact" }, { client, identity: identity() });
+    const result = await handleMemoryStoreTool(
+      { text: "a durable fact", emotionScore: 0, emotionTags: ["joy", "not-a-tag"] },
+      { client, identity: identity() },
+    );
     expect(result.ok).toBe(true);
-    expect(store).toHaveBeenCalledWith(expect.objectContaining({ classification: 1, contentEn: "a durable fact" }));
+    if (result.ok) expect(result.result).toMatchObject({ droppedTags: ["not-a-tag"] });
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ classification: 1, contentEn: "a durable fact", emotionScore: 0 }));
   });
 
   it("secret_find refuses non-main origins and signed transports", async () => {
