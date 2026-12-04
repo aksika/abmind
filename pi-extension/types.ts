@@ -67,4 +67,6 @@ export interface AbmindPiOptions {
   /** An already-connected client owned by the embedding host. When absent the
    * extension opens and closes its own lazy local client. */
   readonly client?: import("../src/abmind-client.js").AbmindClient;
+  /** True when the host client is a signed remote transport. */
+  readonly remote?: boolean;
 }

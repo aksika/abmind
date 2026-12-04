@@ -481,7 +481,7 @@ class AbmindConnectionHolder {
 
   forPrincipal(principalId: string): ExtensionConnection {
     if (this.options.client !== undefined) {
-      if (this.connection === null) this.connection = new HostClientConnection(this.options.client);
+      if (this.connection === null) this.connection = new HostClientConnection(this.options.client, this.options.remote === true);
       return this.connection;
     }
     if (this.connection !== null && this.principal === principalId) return this.connection;
@@ -516,10 +516,11 @@ class AbmindConnectionHolder {
 /** Structural stand-in used when the embedding host owns the client: the
  * extension must not close a connection it did not open. */
 class HostClientConnection implements ExtensionConnection {
-  readonly remote = false;
+  readonly remote: boolean;
   private readonly client: AbmindClient;
-  constructor(client: AbmindClient) {
+  constructor(client: AbmindClient, remote: boolean) {
     this.client = client;
+    this.remote = remote;
   }
   async get(_logger: { warn(message: string): void }): Promise<{ client: AbmindClient; version: string; memoryTest: boolean }> {
     return { client: this.client, version: "host", memoryTest: false };
