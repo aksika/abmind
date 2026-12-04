@@ -51,6 +51,30 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 const DREAM_QUESTION_SECTION_HEADER = "[Dreamy — memory maintenance]";
 const OPEN_LOOP_SECTION_HEADER = "[Open loop — follow-up]";
 
+/**
+ * #1976: three whole English turns carry no recall-worthy content on their
+ * own. The exception is scoped to automatic fast recall; every other caller
+ * keeps the corpus rule and searches.
+ */
+const NON_CONTENT_FAST_TURNS: ReadonlySet<string> = new Set([
+  "who are you",
+  "how are you",
+  "hello",
+]);
+
+function normalizeFastTurn(raw: string): string {
+  return raw
+    .toLocaleLowerCase()
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/[.?!]+$/u, "")
+    .trim();
+}
+
+function isNonContentFastTurn(raw: string): boolean {
+  return NON_CONTENT_FAST_TURNS.has(normalizeFastTurn(raw));
+}
+
 function renderDreamQuestionSection(question: string): string {
   return `${DREAM_QUESTION_SECTION_HEADER}\nDreamy needs the user's help with one memory. In this reply, ask the user:\n"${question}"`;
 }
@@ -245,13 +269,18 @@ export async function ownedRecall(
   // (personalSkipVerdict returns false on any measurement failure). A usable
   // context snapshot defeats the skip: the combined rule requires every
   // usable raw/context term to be over-common. Explicit-intent fast calls
-  // from the legacy mapping always search.
+  // from the legacy mapping always search. #1976 adds a whole-turn exception
+  // for three content-free English prompts, but only for automatic intent.
   if (request.profile === "recall_fast" && opts?.skipAllowed !== false && usable.length === 0) {
     const raw = request.rawTurn ?? "";
     let skip = false;
     try {
-      const ceiling = request.filters?.classificationCeiling ?? 2;
-      skip = personalSkipVerdict(db, principal, raw, Math.min(ceiling, 2));
+      if (request.intent === "automatic" && isNonContentFastTurn(raw)) {
+        skip = true;
+      } else {
+        const ceiling = request.filters?.classificationCeiling ?? 2;
+        skip = personalSkipVerdict(db, principal, raw, Math.min(ceiling, 2));
+      }
     } catch {
       // Measurement failure favors searching; reported through the searched path.
       skip = false;

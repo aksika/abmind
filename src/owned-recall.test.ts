@@ -275,6 +275,89 @@ describe("profiles and skip", () => {
     }));
     expect(withContext.status).not.toBe("skipped");
   });
+
+  it("skips selected content-free English prompts in automatic fast recall", async () => {
+    // These documents make "who are you?" a real lexical search: the corpus
+    // rule does not skip it, and the OR fallback would return incidental hits.
+    for (const content of [
+      "the operator asked who fixed the relay",
+      "these are the notes you requested",
+      "who knows whether they are ready",
+      "the harbor ferry departs at nine",
+      "the release decision is recorded",
+      "garden planning notes for spring",
+    ]) seedDurable(content);
+    build();
+    for (const rawTurn of ["who are you?", "  WHO   are you?!  ", "how are you?", "Hello!"]) {
+      const packet = await ownedRecall(mm, fastRequest({ rawTurn, intent: "automatic" }));
+      expect(packet.status).toBe("skipped");
+      expect(packet.items).toEqual([]);
+      expect(packet.text).toBe("");
+    }
+  });
+
+  it("searches the same turn outside the automatic fast exception", async () => {
+    for (const content of [
+      "the operator asked who fixed the relay",
+      "these are the notes you requested",
+      "who knows whether they are ready",
+      "the harbor ferry departs at nine",
+      "the release decision is recorded",
+      "garden planning notes for spring",
+    ]) seedDurable(content);
+    build();
+    const explicit = await ownedRecall(mm, fastRequest({ rawTurn: "who are you?", intent: "explicit" }));
+    expect(explicit.status).not.toBe("skipped");
+    const omittedIntent = await ownedRecall(mm, fastRequest({ rawTurn: "who are you?" }));
+    expect(omittedIntent.status).not.toBe("skipped");
+    const skipDisabled = await ownedRecall(
+      mm,
+      fastRequest({ rawTurn: "who are you?", intent: "automatic" }),
+      { skipAllowed: false },
+    );
+    expect(skipDisabled.status).not.toBe("skipped");
+    const withContext = await ownedRecall(mm, fastRequest({
+      identity: { principal: OWNER, host: "h", conversation: "c" },
+      rawTurn: "who are you?",
+      intent: "automatic",
+      context: [{ text: "zirconium telescope calibration", principal: OWNER, host: "h", conversation: "c", execution: "exec-prior", complete: true }],
+    }));
+    expect(withContext.status).not.toBe("skipped");
+    const normal = await ownedRecall(mm, {
+      contract: OWNED_RECALL_CONTRACT,
+      profile: "recall_normal",
+      identity: { principal: OWNER },
+      query: { text: "who are you?" },
+      intent: "explicit",
+    });
+    expect(normal.status).not.toBe("skipped");
+  });
+
+  it("still retrieves a rare content term", async () => {
+    for (const content of [
+      "the operator asked who fixed the relay",
+      "these are the notes you requested",
+      "who knows whether they are ready",
+      "the harbor ferry departs at nine",
+      "the release decision is recorded",
+    ]) seedDurable(content);
+    const { durableId } = seedDurable("Pizsi is Petra's wire-haired dachshund");
+    build();
+    const packet = await ownedRecall(mm, fastRequest({ rawTurn: "Who is Pizsi?", intent: "automatic" }));
+    expect(packet.status).not.toBe("skipped");
+    expect(packet.items.some((item) => item.ref.kind === "db" && item.ref.recordId === durableId)).toBe(true);
+  });
+
+  it("still searches a longer turn that starts with a greeting", async () => {
+    seedDurable("the release decision is to ship on Friday");
+    build();
+    const packet = await ownedRecall(mm, fastRequest({
+      rawTurn: "Hello, what did we decide about the release?",
+      intent: "automatic",
+    }));
+    expect(packet.status).not.toBe("skipped");
+    expect(packet.text).toContain("ship on Friday");
+  });
 });
 
 describe("context bounds and lifecycle", () => {
