@@ -55,6 +55,9 @@ export type InstantStoreParams = {
   emotionTags?: string;
   emotionContext?: string;
   keyword?: string;
+  /** #1980: canonical retrieval keyword list. */
+  keywords?: string[];
+  importanceFlags?: string[];
   confidence?: number;
   sourceMessageIds?: string;
   classification?: number;

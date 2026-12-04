@@ -10,6 +10,9 @@ export type BeliefRow = {
   applicability_scope: string; valid_from: string | null; valid_to: string | null;
   revision: number; supersedes_id: number | null; superseded_by_id: number | null;
   created_at: number;
+  /** #1980: claim topic column; revisions read the parent row's column. */
+  topic?: string | null;
+  parent_topic?: string | null;
 };
 export type BeliefResolution =
   | { status: "resolved"; memory: BeliefRow; rationale: string }
@@ -30,10 +33,9 @@ export function scopeMatches(stored: Record<string, unknown>, request: Record<st
 export function validityContains(row: BeliefRow, atDate: string): boolean {
   return (!row.valid_from || atDate >= row.valid_from) && (!row.valid_to || atDate < row.valid_to);
 }
-function claimTopic(provenance: string): string | null {
+function provenanceTopic(provenance: string): string | null {
   // Converted rows predate the provenance-topic convention and carry no
-  // topic; direct stores and sleep promotions do. A missing topic is null,
-  // never a fabricated label.
+  // topic; a missing topic is null, never a fabricated label.
   try {
     const proven = JSON.parse(provenance) as Record<string, unknown>;
     return typeof proven["topic"] === "string" ? proven["topic"] : null;
@@ -41,11 +43,18 @@ function claimTopic(provenance: string): string | null {
     return null;
   }
 }
+function claimTopic(row: BeliefRow & { provenance: string }): string | null {
+  // #1980: the column is authoritative; provenance.topic is the pre-backfill
+  // fallback so grouping does not change before or after the backfill. A
+  // historical revision reads its parent row's column first.
+  const column = row.topic ?? row.parent_topic ?? null;
+  return column && column !== "general" ? column : provenanceTopic(row.provenance);
+}
 function claimIdentity(row: BeliefRow & { provenance: string }): string {
   // Claim identity keeps unrelated knowledge from becoming one conflict set:
   // authority and scope-dominance apply only within the same claim (same
-  // memory type and same provenance topic), never across claims.
-  return `${row.memory_type}::${claimTopic(row.provenance) ?? ""}`;
+  // memory type and same topic), never across claims.
+  return `${row.memory_type}::${claimTopic(row) ?? ""}`;
 }
 function todayLocal(): string {
   const d = new Date();
@@ -59,7 +68,7 @@ function resolve(db: Database.Database, owner: string, scope: Record<string, unk
   requirePersonalRoute(db, "recall");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(atDate) || !Number.isFinite(Date.parse(atDate))) throw new Error("invalid as-of date");
   const current = db.prepare("SELECT * FROM long_term_memories WHERE user_id = ? AND classification < 3").all(owner) as Array<BeliefRow & { provenance: string }>;
-  const revisions = db.prepare("SELECT r.*, r.memory_id AS id, m.memory_type, m.superseded_by_id FROM long_term_revisions r JOIN long_term_memories m ON m.id = r.memory_id AND m.user_id = r.user_id WHERE r.user_id = ? AND r.classification < 3 AND m.classification < 3")
+  const revisions = db.prepare("SELECT r.*, r.memory_id AS id, m.memory_type, m.superseded_by_id, m.topic AS parent_topic FROM long_term_revisions r JOIN long_term_memories m ON m.id = r.memory_id AND m.user_id = r.user_id WHERE r.user_id = ? AND r.classification < 3 AND m.classification < 3")
     .all(owner) as Array<BeliefRow & { provenance: string }>;
   const seen = new Set<string>();
   let eligible = [...current, ...revisions].filter(row => {
@@ -67,7 +76,7 @@ function resolve(db: Database.Database, owner: string, scope: Record<string, unk
     if (seen.has(key)) return false;
     seen.add(key);
     if (opts?.memoryType && row.memory_type !== opts.memoryType) return false;
-    if (opts?.topic && (JSON.parse(row.provenance) as Record<string, unknown>)["topic"] !== opts.topic) return false;
+    if (opts?.topic && claimTopic(row) !== opts.topic) return false;
     return validityContains(row, atDate) && scopeMatches(parseScope(row.applicability_scope), scope) &&
       !isSuppressedByForget(db, owner, { durableId: row.id });
   });
@@ -127,7 +136,7 @@ export function findClaimConflicts(db: Database.Database, owner: string, durable
   } catch {
     selfScope = { scope: "general" };
   }
-  const selfTopic = claimTopic(self.provenance);
+  const selfTopic = claimTopic(self);
   const siblings = db.prepare(
     "SELECT * FROM long_term_memories WHERE user_id = ? AND memory_type = ? AND id != ? AND superseded_by_id IS NULL AND classification < 3",
   ).all(owner, self.memory_type, durableId) as Array<BeliefRow & { provenance: string; classification: number }>;
@@ -137,7 +146,7 @@ export function findClaimConflicts(db: Database.Database, owner: string, durable
     // Cheap structural filters first: the forget check loads the owner's
     // marker set, so it runs only for candidates that already co-apply.
     if (!validityContains(row, today)) continue;
-    const rowTopic = claimTopic(row.provenance);
+    const rowTopic = claimTopic(row);
     if (selfTopic !== null && rowTopic !== null && selfTopic !== rowTopic) continue;
     let rowScope: Record<string, unknown>;
     try {

@@ -371,6 +371,7 @@ function writeState(db: Database.Database, snap: Omit<RecallProjectionSnapshot, 
 type EligibleDurable = {
   id: number; revision: number; content: string; contentOriginal: string | null;
   authority: string; scope: string; classification: number; evidence: string;
+  keywords: string;
 };
 
 type EligibleEpisode = {
@@ -381,11 +382,13 @@ function eligibleDurables(db: Database.Database, owner: string): EligibleDurable
   let rows: Array<{
     id: number; revision: number; content: string; content_original: string | null;
     authority: string; applicability_scope: string; classification: number; evidence: string;
+    keywords: string | null;
   }>;
   try {
     rows = db.prepare(
-      `SELECT id, revision, content, content_original, authority, applicability_scope, classification, evidence
-       FROM long_term_memories WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0`,
+      `SELECT id, revision, content, content_original, authority, applicability_scope, classification, evidence, keywords
+       FROM long_term_memories WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0
+         AND (valid_to IS NULL OR valid_to > date('now','localtime'))`,
     ).all(owner) as typeof rows;
   } catch {
     return [];
@@ -401,6 +404,7 @@ function eligibleDurables(db: Database.Database, owner: string): EligibleDurable
     .map((r) => ({
       id: r.id, revision: r.revision, content: r.content, contentOriginal: r.content_original,
       authority: r.authority, scope: r.applicability_scope, classification: r.classification, evidence: r.evidence,
+      keywords: r.keywords ?? "",
     }));
 }
 
@@ -451,10 +455,10 @@ function insertDurableDoc(db: Database.Database, owner: string, generation: numb
   db.prepare(
     `INSERT INTO recall_documents
       (layer, record_id, owner, source_version, generation, safe_text, original_text, keywords, scope, authority, classification, source_refs, signature)
-     VALUES ('durable', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+     VALUES ('durable', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(layer, record_id, owner, source_version, generation) DO NOTHING`,
   ).run(
-    row.id, owner, version, generation, safeText, row.contentOriginal ?? "",
+    row.id, owner, version, generation, safeText, row.contentOriginal ?? "", row.keywords,
     row.scope, row.authority, row.classification,
     JSON.stringify(evidenceMessageIds(row.evidence)),
     Buffer.from(generateSignature(safeText)),
@@ -642,7 +646,7 @@ export function verifyRecallProjection(db: Database.Database, owner: string, gen
     ).all(owner, generation) as Array<{ src_record_id: number; src_version: string }>;
     for (const edge of edges) {
       const source = db.prepare(
-        "SELECT revision FROM long_term_memories WHERE id = ? AND user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0",
+        "SELECT revision FROM long_term_memories WHERE id = ? AND user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND (valid_to IS NULL OR valid_to > date('now','localtime'))",
       ).get(edge.src_record_id, owner) as { revision: number } | undefined;
       if (!source || durableSourceVersion(source.revision) !== edge.src_version) {
         reasons.push(`graph-source-ineligible: durable ${edge.src_record_id}`);
@@ -793,11 +797,13 @@ export function indexDurableDocument(db: Database.Database, owner: string, durab
   let row: {
     revision: number; content: string; content_original: string | null;
     authority: string; applicability_scope: string; classification: number; evidence: string;
+    keywords: string | null;
   } | undefined;
   try {
     row = db.prepare(
-      `SELECT revision, content, content_original, authority, applicability_scope, classification, evidence
-       FROM long_term_memories WHERE id = ? AND user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0`,
+      `SELECT revision, content, content_original, authority, applicability_scope, classification, evidence, keywords
+       FROM long_term_memories WHERE id = ? AND user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0
+         AND (valid_to IS NULL OR valid_to > date('now','localtime'))`,
     ).get(durableId, owner) as typeof row;
   } catch {
     return;
@@ -817,6 +823,7 @@ export function indexDurableDocument(db: Database.Database, owner: string, durab
   insertDurableDoc(db, owner, gen, {
     id: durableId, revision: row.revision, content: row.content, contentOriginal: row.content_original,
     authority: row.authority, scope: row.applicability_scope, classification: row.classification, evidence: row.evidence,
+    keywords: row.keywords ?? "",
   });
   // C8: derive step-04 edges in the same single-writer step. No-op when the
   // durable carries no stored graph, preserving any remapped legacy edge

@@ -16,6 +16,7 @@ import { resolveCurrentBelief } from "./personal-beliefs.js";
 import { rawEvidenceSafe } from "./personal-recall.js";
 import { isSuppressedByForget } from "./personal-forget.js";
 import { OWNED_RECALL_CONTRACT, OWNED_PROFILE_BOUNDS } from "./owned-recall-contract.js";
+import { decodeStringList } from "./personal-metadata.js";
 import type { MemoryManager } from "./memory-manager.js";
 
 export type InspectResult =
@@ -69,6 +70,17 @@ export function inspectPersonal(
         scope: row.applicability_scope,
         revision: row.revision,
         supersededBy: row.superseded_by_id,
+        validTo: row.valid_to,
+        emotionScore: row.emotion_score,
+        emotionTags: decodeStringList(row.emotion_tags),
+        emotionContext: row.emotion_context,
+        confidence: row.confidence,
+        importanceFlags: decodeStringList(row.importance_flags),
+        topic: row.topic,
+        keywords: decodeStringList(row.keywords),
+        createdBy: row.created_by,
+        editedBy: row.edited_by,
+        editedAt: row.edited_at,
       },
       evidence: (() => {
         try {

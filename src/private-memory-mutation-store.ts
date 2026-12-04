@@ -13,7 +13,17 @@ import type {
 import { parseSourceMessageIds } from "./source-message-ids.js";
 import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "./user-utils.js";
 import { createEpisode, type EpisodeInput } from "./personal-episodes.js";
-import { storeDurable, storeSealedDurable, supersedeDurable, type DurableInput, type DurableGraphInput } from "./personal-durable.js";
+import {
+  storeDurable,
+  storeSealedDurable,
+  supersedeDurable,
+  fillDurableMetadata,
+  applyReactionToDurable,
+  closeDurable,
+  type DurableInput,
+  type DurableGraphInput,
+} from "./personal-durable.js";
+import type { DurableMetadata } from "./personal-metadata.js";
 import { parseGraphEntities, parseGraphRelations } from "./recall-projection-build.js";
 import { forgetPersonal as forgetPersonalImpl, type ForgetTarget } from "./personal-forget.js";
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
@@ -99,6 +109,39 @@ export class PrivateMemoryMutationStore {
   }): { id: number; revision: number } {
     this.assertOwner(opts.userId);
     return supersedeDurable(this.db, opts);
+  }
+
+  fillPersonalDurableMetadata(opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision?: number;
+    metadata: DurableMetadata;
+  }): { updated: boolean; changed: string[] } {
+    this.assertOwner(opts.userId);
+    return fillDurableMetadata(this.db, opts);
+  }
+
+  applyPersonalReaction(opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision: number;
+    emoji: string;
+    delta: number;
+    tag: string;
+  }): { applied: boolean; reason?: string } {
+    this.assertOwner(opts.userId);
+    return applyReactionToDurable(this.db, opts);
+  }
+
+  closePersonalDurable(opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision?: number;
+    validTo?: string;
+    actorId: string;
+  }): { closed: boolean; alreadyClosed: boolean } {
+    this.assertOwner(opts.userId);
+    return closeDurable(this.db, opts);
   }
 
   forgetPersonal(opts: { owner: string; targets: ForgetTarget[]; memoryDir?: string; actorId: string }): {
@@ -236,9 +279,13 @@ export class PrivateMemoryMutationStore {
         label,
         exactValue,
         keyword: input.sealedKeyword?.trim() || undefined,
+        keywords: input.keywords,
+        emotionScore: input.emotionScore,
+        emotionTags: input.emotionTags ? input.emotionTags.split(",").map((t) => t.trim()).filter(Boolean) : undefined,
+        confidence: input.confidence,
+        importanceFlags: input.importanceFlags,
         authority: "inference",
         authorityBasis: `sealed direct store via ${ctx.actorId}`,
-        topic: input.topic,
         actorId: ctx.actorId,
       });
     } catch (err) {
@@ -349,11 +396,32 @@ export class PrivateMemoryMutationStore {
     }
 
     const duplicate = this.db.prepare(
-      "SELECT id, revision FROM long_term_memories WHERE user_id = ? AND content = ? ORDER BY created_at DESC LIMIT 1",
+      "SELECT id, revision FROM long_term_memories WHERE user_id = ? AND content = ? AND superseded_by_id IS NULL ORDER BY created_at DESC LIMIT 1",
     ).get(ctx.userId, content) as { id: number; revision: number } | undefined;
-    if (duplicate) return { stored: true, memoriesCount: 1, memoryId: duplicate.id, semanticRevision: duplicate.revision };
+    if (duplicate) {
+      // Exact duplicate: fill only empty metadata on the existing row; never
+      // rewrite content or bump the revision.
+      try {
+        fillDurableMetadata(this.db, {
+          userId: ctx.userId,
+          memoryId: duplicate.id,
+          metadata: {
+            emotionScore: input.emotionScore,
+            emotionTags: input.emotionTags?.split(",").map((t) => t.trim()).filter(Boolean),
+            emotionContext: input.emotionContext,
+            confidence: input.confidence,
+            importanceFlags: input.importanceFlags,
+            topic: input.topic,
+            keywords: input.keywords,
+          },
+        });
+      } catch (err) {
+        return { stored: false, memoriesCount: 0, code: "validation_error", message: err instanceof Error ? err.message : String(err) };
+      }
+      return { stored: true, memoriesCount: 1, memoryId: duplicate.id, semanticRevision: duplicate.revision };
+    }
 
-    const provenance: Record<string, unknown> = { topic: input.topic ?? "general", actor: ctx.actorId, direct: true };
+    const provenance: Record<string, unknown> = { actor: ctx.actorId, direct: true };
     // C8: carry step-04 graph proposals through for projection derivation.
     // Syntactic parse here; semantic appearance/bounds enforced in storeDurable.
     const graphEntities = parseGraphEntities(input.graphEntitiesRaw);
@@ -376,6 +444,13 @@ export class PrivateMemoryMutationStore {
         provenance,
         evidence,
         classification,
+        emotionScore: input.emotionScore,
+        emotionTags: input.emotionTags?.split(",").map((t) => t.trim()).filter(Boolean),
+        emotionContext: input.emotionContext,
+        confidence: input.confidence,
+        importanceFlags: input.importanceFlags,
+        topic: input.topic,
+        keywords: input.keywords,
         actorId: ctx.actorId,
       });
       return { stored: true, memoriesCount: 1, memoryId: stored.id, semanticRevision: stored.revision };

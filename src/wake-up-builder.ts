@@ -46,17 +46,26 @@ export function buildWakeUp(db: Database.Database | null, userId: string, maxCha
       // this renderer runs); the legacy emotional-memory query is deleted.
       if (isPersonalReady(db)) {
         const candidates = db.prepare(
-          `SELECT id, content, memory_type FROM long_term_memories
+          `SELECT id, content, memory_type, created_at, emotion_score, emotion_tags, confidence, topic
+           FROM long_term_memories
            WHERE user_id = ? AND classification < 3 AND superseded_by_id IS NULL
              AND (valid_to IS NULL OR valid_to > date('now','localtime'))
            ORDER BY RANDOM() LIMIT 3`,
-        ).all(userId) as Array<{ id: number; content: string; memory_type: string | null }>;
+        ).all(userId) as Array<{
+          id: number; content: string; memory_type: string | null; created_at: number;
+          emotion_score: number | null; emotion_tags: string | null;
+          confidence: number | null; topic: string | null;
+        }>;
         const hit = candidates.find((c) => !isSuppressedByForget(db, userId, { durableId: c.id }));
         if (hit) {
           flashbackSection = `[Flashback] ${renderMemory({
             content_en: hit.content,
             memory_type: hit.memory_type ?? undefined,
-            createdAt: Date.now(),
+            ...(hit.created_at ? { createdAt: hit.created_at } : {}),
+            ...(hit.emotion_score !== null ? { emotion_score: hit.emotion_score } : {}),
+            ...(hit.emotion_tags !== null ? { emotion_tags: hit.emotion_tags } : {}),
+            ...(hit.confidence !== null ? { confidence: hit.confidence } : {}),
+            ...(hit.topic !== null ? { topic: hit.topic } : {}),
           })}`;
         }
       }

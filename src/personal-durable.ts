@@ -17,6 +17,17 @@ import type { AuthorityClass } from "./personal-episodes.js";
 import { validateClassification, validatePersonalEvidence } from "./personal-evidence.js";
 import { isSuppressedByForget } from "./personal-forget.js";
 import {
+  clampEmotionScore,
+  decodeStringList,
+  encodeStringList,
+  isValidConfidence,
+  isValidEmotionScore,
+  normalizeKeywords,
+  normalizeTopic,
+  renderDurableMetadataPrefix,
+  type DurableMetadata,
+} from "./personal-metadata.js";
+import {
   indexDurableDocument,
   dropSourceDocuments,
   validateGraphProposal,
@@ -44,7 +55,7 @@ export type DurableInput = {
   evidence: Array<{ kind: string; ref: string; excerpt: string; classification: number }>;
   classification?: number;
   actorId: string;
-};
+} & DurableMetadata;
 
 export type DurableRow = {
   id: number;
@@ -63,7 +74,46 @@ export type DurableRow = {
   evidence: string;
   classification: number;
   semantic_revision: number;
+  encrypted?: number;
+  emotion_score: number | null;
+  emotion_tags: string | null;
+  emotion_context: string | null;
+  confidence: number | null;
+  importance_flags: string | null;
+  topic: string | null;
+  keywords: string | null;
+  created_by: string | null;
+  edited_by: string | null;
+  edited_at: number | null;
 };
+
+/** Validate and encode bounded metadata before it reaches SQL. */
+function metadataColumns(metadata: DurableMetadata): {
+  emotionScore: number | null;
+  emotionTags: string | null;
+  emotionContext: string | null;
+  confidence: number | null;
+  importanceFlags: string | null;
+  topic: string | null;
+  keywords: string | null;
+} {
+  if (metadata.emotionScore !== undefined && metadata.emotionScore !== null && !isValidEmotionScore(metadata.emotionScore)) {
+    throw new Error("emotion score must be an integer from -5 to 5");
+  }
+  if (metadata.confidence !== undefined && metadata.confidence !== null && !isValidConfidence(metadata.confidence)) {
+    throw new Error("confidence must be an integer from 1 to 5");
+  }
+  const context = metadata.emotionContext?.trim() ?? "";
+  return {
+    emotionScore: metadata.emotionScore ?? null,
+    emotionTags: encodeStringList(metadata.emotionTags ? [...metadata.emotionTags].slice(0, 5) : null),
+    emotionContext: context ? context.slice(0, 300) : null,
+    confidence: metadata.confidence ?? null,
+    importanceFlags: encodeStringList(metadata.importanceFlags ? [...metadata.importanceFlags].slice(0, 9) : null),
+    topic: normalizeTopic(metadata.topic),
+    keywords: encodeStringList(normalizeKeywords(metadata.keywords)),
+  };
+}
 
 const USER_AUTHORITATIVE: ReadonlySet<AuthorityClass> = new Set(["user_statement", "confirmed_decision"]);
 
@@ -161,16 +211,22 @@ export function storeDurable(db: Database.Database, input: DurableInput): { id: 
   // C8: validate any step-04 proposal graph against content/evidence.
   const cleanedGraph = cleanGraphForStore(input.content.trim(), input.evidence, input.provenance);
   const provenanceToStore: Record<string, unknown> = { ...(input.provenance ?? {}) };
+  // #1980: topic/actor moved to columns for new rows. The provenance keys
+  // remain readable for converted rows and for the backfill fallback.
+  delete provenanceToStore["topic"];
   if (cleanedGraph) provenanceToStore["graph"] = cleanedGraph;
   else delete provenanceToStore["graph"];
+  const metadata = metadataColumns(input);
   // #1928 M2: the source insert and its retrieval projection share one
   // transaction, so a crash cannot leave a servable row unindexed.
   const id = db.transaction(() => {
     const result = db.prepare(
       `INSERT INTO long_term_memories
         (user_id, memory_type, content, content_original, authority, applicability_scope,
-         valid_from, revision, provenance, evidence, classification, signature, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+         valid_from, revision, provenance, evidence, classification, signature,
+         emotion_score, emotion_tags, emotion_context, confidence, importance_flags,
+         topic, keywords, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.userId,
       input.memoryType,
@@ -183,6 +239,14 @@ export function storeDurable(db: Database.Database, input: DurableInput): { id: 
       JSON.stringify(input.evidence),
       classification,
       Buffer.from(generateSignature(input.content.trim())),
+      metadata.emotionScore,
+      metadata.emotionTags,
+      metadata.emotionContext,
+      metadata.confidence,
+      metadata.importanceFlags,
+      metadata.topic,
+      metadata.keywords,
+      input.actorId,
       now,
       now,
     );
@@ -213,16 +277,32 @@ export type SealedDurableInput = {
   authority?: AuthorityClass;
   authorityBasis: string;
   applicabilityScope?: Record<string, unknown>;
-  topic?: string;
   actorId: string;
-};
+} & Pick<DurableMetadata, "emotionScore" | "emotionTags" | "confidence" | "importanceFlags" | "keywords">;
 
 export function storeSealedDurable(db: Database.Database, input: SealedDurableInput): { id: number; revision: number } {
   requireReady(db);
   if (!input.userId.trim()) throw new Error("sealed durable requires an owner principal");
   if (!input.memoryType.trim()) throw new Error("sealed durable requires a memory type");
   if (!input.authorityBasis.trim()) throw new Error("sealed durable requires an authority basis");
-  const projection = createSealedProjection({ exactValue: input.exactValue, label: input.label, keyword: input.keyword });
+  const projection = createSealedProjection({ exactValue: input.exactValue, label: input.label });
+  const keywords = normalizeKeywords([
+    ...(input.keywords ?? []),
+    ...(input.keyword?.trim() ? [input.keyword.trim()] : []),
+  ]);
+  const normalizedValue = input.exactValue.trim();
+  if (keywords.some((keyword) => normalizedValue.length > 0 && keyword.includes(normalizedValue))) {
+    throw new Error("sealed keywords must not contain the exact value");
+  }
+  // Class-3 allowlist: only closed vocabularies, confidence, validated
+  // keywords and origin. Topic and emotion context are never stored.
+  const metadata = metadataColumns({
+    emotionScore: input.emotionScore,
+    emotionTags: input.emotionTags,
+    confidence: input.confidence,
+    importanceFlags: input.importanceFlags,
+    keywords,
+  });
   const evidence: DurableInput["evidence"] = [{ kind: "direct", ref: "direct", excerpt: projection.contentEn, classification: 1 }];
   validatePersonalEvidence(db, input.userId, evidence, false);
   if (isSuppressedByForget(db, input.userId, { content: projection.contentEn, evidence })) throw new Error("sealed label has been forgotten");
@@ -233,8 +313,9 @@ export function storeSealedDurable(db: Database.Database, input: SealedDurableIn
       `INSERT INTO long_term_memories
         (user_id, memory_type, content, content_original, authority, applicability_scope,
          valid_from, revision, provenance, evidence, classification, encrypted, sealed_format_version,
-         signature, embedding, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 3, 1, ?, NULL, NULL, ?, ?)`,
+         signature, embedding, emotion_score, emotion_tags, confidence, importance_flags,
+         keywords, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 3, 1, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.userId,
       input.memoryType,
@@ -243,9 +324,15 @@ export function storeSealedDurable(db: Database.Database, input: SealedDurableIn
       input.authority ?? "inference",
       scopeKey(scope),
       todayLocal(),
-      JSON.stringify({ topic: input.topic ?? "general", actor: input.actorId, direct: true }),
+      JSON.stringify({ actor: input.actorId, direct: true }),
       JSON.stringify(evidence),
       SEALED_FORMAT_VERSION,
+      metadata.emotionScore,
+      metadata.emotionTags,
+      metadata.confidence,
+      metadata.importanceFlags,
+      metadata.keywords,
+      input.actorId,
       now,
       now,
     );
@@ -282,6 +369,7 @@ export function supersedeDurable(
   ) as DurableRow | undefined;
   if (!current) throw new Error("durable memory not found");
   if (current.superseded_by_id !== null) throw new Error("durable memory already superseded");
+  if (current.valid_to !== null && current.valid_to <= todayLocal()) throw new Error("closed memory cannot be corrected");
   if (current.revision !== opts.expectedRevision) throw new Error(`revision conflict (current=${current.revision})`);
   if (!opts.content.trim()) throw new Error("correction requires content");
   if (current.classification >= 3) throw new Error("sealed corrections require the sealed mutation projection");
@@ -315,8 +403,20 @@ export function supersedeDurable(
             graph: { entities: [...(opts.graph.entities ?? [])], relations: [...(opts.graph.relations ?? [])] },
           })
         : null;
-      const created = storeDurable(db, { ...opts, memoryType: current.memory_type, validFrom: todayLocal(), classification: current.classification,
-        provenance: { scopedExceptionOf: current.id, ...(scopedGraph ? { graph: scopedGraph } : {}) } });
+      const created = storeDurable(db, {
+        ...opts,
+        memoryType: current.memory_type,
+        validFrom: todayLocal(),
+        classification: current.classification,
+        provenance: { scopedExceptionOf: current.id, ...(scopedGraph ? { graph: scopedGraph } : {}) },
+        emotionScore: current.emotion_score,
+        emotionTags: decodeStringList(current.emotion_tags),
+        emotionContext: current.emotion_context,
+        confidence: current.confidence,
+        importanceFlags: decodeStringList(current.importance_flags),
+        topic: current.topic,
+        keywords: decodeStringList(current.keywords),
+      });
       db.prepare("UPDATE long_term_memories SET supersedes_id = ? WHERE id = ? AND user_id = ?").run(current.id, created.id, opts.userId);
       return created;
     })();
@@ -343,7 +443,8 @@ export function supersedeDurable(
     const info = db.prepare(
       `UPDATE long_term_memories SET content = ?, content_original = NULL, authority = ?, applicability_scope = ?,
         revision = revision + 1, semantic_revision = semantic_revision + 1,
-        provenance = ?, evidence = ?, signature = ?, embedding = NULL, updated_at = ?,
+        provenance = ?, evidence = ?, signature = ?, embedding = NULL,
+        edited_by = ?, edited_at = ?, updated_at = ?,
         valid_from = ?, valid_to = NULL
        WHERE id = ? AND user_id = ? AND revision = ?`,
     ).run(
@@ -358,6 +459,8 @@ export function supersedeDurable(
       }),
       JSON.stringify(opts.evidence),
       Buffer.from(generateSignature(opts.content.trim())),
+      opts.actorId,
+      now,
       now,
       todayLocal(),
       opts.memoryId,
@@ -375,6 +478,135 @@ export function supersedeDurable(
     revision: number;
   };
   return { id: opts.memoryId, revision: after.revision };
+}
+
+/**
+ * Metadata-only fill (#1980 D4). Updates only empty metadata fields; never
+ * content, authority, evidence, revision, semantic_revision or source
+ * version. Re-indexes only when keywords changed because recall reads those
+ * from the projection.
+ */
+export function fillDurableMetadata(
+  db: Database.Database,
+  opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision?: number;
+    metadata: DurableMetadata;
+  },
+): { updated: boolean; changed: string[] } {
+  requireReady(db);
+  const current = getDurable(db, opts.userId, opts.memoryId);
+  if (!current) throw new Error("durable memory not found");
+  if (opts.expectedRevision !== undefined && current.revision !== opts.expectedRevision) {
+    throw new Error(`revision conflict (current=${current.revision})`);
+  }
+  const metadata = metadataColumns(opts.metadata);
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  const changed: string[] = [];
+  const fill = (column: string, value: unknown, empty: boolean): void => {
+    if (!empty || value === null) return;
+    sets.push(`${column} = ?`);
+    values.push(value);
+    changed.push(column);
+  };
+  fill("emotion_score", metadata.emotionScore, current.emotion_score === null);
+  fill("emotion_tags", metadata.emotionTags, decodeStringList(current.emotion_tags).length === 0);
+  fill("emotion_context", metadata.emotionContext, !current.emotion_context?.trim());
+  fill("confidence", metadata.confidence, current.confidence === null);
+  fill("importance_flags", metadata.importanceFlags, decodeStringList(current.importance_flags).length === 0);
+  fill("topic", metadata.topic, !current.topic?.trim());
+  const keywordsEmpty = decodeStringList(current.keywords).length === 0;
+  fill("keywords", metadata.keywords, keywordsEmpty);
+  if (sets.length === 0) return { updated: false, changed: [] };
+  const keywordsChanged = changed.includes("keywords");
+  db.transaction(() => {
+    const info = db.prepare(
+      `UPDATE long_term_memories SET ${sets.join(", ")}, updated_at = ? WHERE id = ? AND user_id = ?`,
+    ).run(...values, Date.now(), opts.memoryId, opts.userId);
+    if (info.changes !== 1) throw new Error("metadata update lost the row");
+    if (keywordsChanged) {
+      dropSourceDocuments(db, opts.userId, "durable", opts.memoryId);
+      indexDurableDocument(db, opts.userId, opts.memoryId);
+    }
+  })();
+  return { updated: true, changed };
+}
+
+/** Reaction application (#1980 D7): delta on the score, tag added once. */
+export function applyReactionToDurable(
+  db: Database.Database,
+  opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision: number;
+    emoji: string;
+    delta: number;
+    tag: string;
+  },
+): { applied: boolean; reason?: string } {
+  requireReady(db);
+  const row = getDurable(db, opts.userId, opts.memoryId);
+  if (!row) return { applied: false, reason: "not_found" };
+  if (row.revision !== opts.expectedRevision) return { applied: false, reason: "stale" };
+  if (row.superseded_by_id !== null) return { applied: false, reason: "superseded" };
+  if (row.classification >= 3) return { applied: false, reason: "sealed" };
+  if (row.valid_to !== null && row.valid_to <= todayLocal()) return { applied: false, reason: "closed" };
+  const nextScore = clampEmotionScore((row.emotion_score ?? 0) + opts.delta);
+  const tags = decodeStringList(row.emotion_tags);
+  if (!tags.includes(opts.tag)) tags.push(opts.tag);
+  const info = db.prepare(
+    "UPDATE long_term_memories SET emotion_score = ?, emotion_tags = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+  ).run(nextScore, encodeStringList(tags), Date.now(), opts.memoryId, opts.userId);
+  return info.changes === 1 ? { applied: true } : { applied: false, reason: "not_found" };
+}
+
+/**
+ * Close a durable (#1980 D6). Sets valid_to without touching content or
+ * revision and removes the active projection document. Inspect and as-of
+ * reads still see the row.
+ */
+export function closeDurable(
+  db: Database.Database,
+  opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision?: number;
+    validTo?: string;
+    actorId: string;
+  },
+): { closed: boolean; alreadyClosed: boolean } {
+  requireReady(db);
+  const row = getDurable(db, opts.userId, opts.memoryId);
+  if (!row) throw new Error("durable memory not found");
+  if (opts.expectedRevision !== undefined && row.revision !== opts.expectedRevision) {
+    throw new Error(`revision conflict (current=${row.revision})`);
+  }
+  if (row.classification >= 3) throw new Error("sealed durable close requires the sealed mutation projection");
+  if (row.valid_to !== null && row.valid_to <= todayLocal()) return { closed: true, alreadyClosed: true };
+  const validTo = opts.validTo ?? todayLocal();
+  const now = Date.now();
+  db.transaction(() => {
+    const info = db.prepare(
+      "UPDATE long_term_memories SET valid_to = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+    ).run(validTo, now, opts.memoryId, opts.userId);
+    if (info.changes !== 1) throw new Error("close lost the row");
+    dropSourceDocuments(db, opts.userId, "durable", opts.memoryId);
+  })();
+  return { closed: true, alreadyClosed: false };
+}
+
+/** Build the plain prefix used by recall and flashback lines. */
+export function durableDisplayPrefix(row: {
+  memory_type?: string | null;
+  created_at?: number | null;
+  emotion_score?: number | null;
+  emotion_tags?: string | null;
+  confidence?: number | null;
+  topic?: string | null;
+}): string {
+  return renderDurableMetadataPrefix(row);
 }
 
 export function getDurable(db: Database.Database, userId: string, memoryId: number): DurableRow | undefined {

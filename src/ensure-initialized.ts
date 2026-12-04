@@ -148,6 +148,32 @@ function dropLegacyModelTables(db: Database.Database): void {
   }
 }
 
+/**
+ * #1980: durable metadata columns. Appended as a new chain entry, never
+ * edited into an executed one; column existence keeps it idempotent.
+ */
+function ensureDurableMetadataColumns(db: Database.Database): void {
+  const columns = db.prepare("PRAGMA table_info(long_term_memories)").all() as Array<{ name: string }>;
+  if (columns.length === 0) return;
+  const present = new Set(columns.map((column) => column.name));
+  const additions: ReadonlyArray<readonly [string, string]> = [
+    ["emotion_score", "INTEGER"],
+    ["emotion_tags", "TEXT"],
+    ["emotion_context", "TEXT"],
+    ["confidence", "INTEGER"],
+    ["importance_flags", "TEXT"],
+    ["topic", "TEXT"],
+    ["keywords", "TEXT"],
+    ["created_by", "TEXT"],
+    ["edited_by", "TEXT"],
+    ["edited_at", "INTEGER"],
+  ];
+  for (const [name, type] of additions) {
+    if (present.has(name)) continue;
+    db.exec(`ALTER TABLE long_term_memories ADD COLUMN ${name} ${type}`);
+  }
+}
+
 const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // #824: recall quality feedback columns
   (db) => {
@@ -423,6 +449,12 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // only; the fresh schema executes the same shared constant.
   (db) => {
     ensureMemoryActionSchema(db);
+  },
+  // #1980: restored durable metadata columns (emotion, confidence,
+  // importance, topic, keywords, origin/edit attribution). Nullable; no
+  // backfill happens here. Idempotent column existence check.
+  (db) => {
+    ensureDurableMetadataColumns(db);
   },
 ];
 

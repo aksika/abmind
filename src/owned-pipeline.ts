@@ -23,6 +23,7 @@ import { acquireEmbedPermit } from "./owned-embedding-gate.js";
 import { searchOwnedSummaries } from "./owned-summaries.js";
 import { rawEvidenceSafe } from "./personal-recall.js";
 import { isSuppressedByForget } from "./personal-forget.js";
+import { renderDurableMetadataPrefix } from "./personal-metadata.js";
 import { ownedRefKey } from "./owned-recall-contract.js";
 import { normalizeGraphEntity } from "./recall-projection-build.js";
 import type { OwnedRecallProfile, OwnedRecallRef, OwnedFilters } from "./owned-recall-contract.js";
@@ -1087,6 +1088,8 @@ async function enrichSelected(
   const durableByDoc = new Map<number, {
     content: string; authority: string; scope: string; classification: number; revision: number;
     validFrom: string | null; validTo: string | null; evidence: string; createdAt: number;
+    memoryType: string | null; emotionScore: number | null; emotionTags: string | null;
+    confidence: number | null; topic: string | null;
   }>();
   const episodeByDoc = new Map<number, { topic: string; evidenceExcerpts: string; classification: number }>();
   try {
@@ -1094,14 +1097,34 @@ async function enrichSelected(
       const ph = docIds.map(() => "?").join(",");
       const rows = req.db.prepare(
         `SELECT d.id AS docId, ltm.content, ltm.authority, ltm.applicability_scope AS scope, ltm.classification,
-                ltm.revision, ltm.valid_from AS validFrom, ltm.valid_to AS validTo, ltm.evidence, ltm.created_at AS createdAt
+                ltm.revision, ltm.valid_from AS validFrom, ltm.valid_to AS validTo, ltm.evidence, ltm.created_at AS createdAt,
+                ltm.memory_type, ltm.emotion_score, ltm.emotion_tags, ltm.confidence, ltm.topic
          FROM recall_documents d JOIN long_term_memories ltm ON ltm.id = d.record_id AND ltm.user_id = d.owner
          WHERE d.id IN (${ph}) AND d.layer = 'durable'`,
       ).all(...docIds) as Array<{
         docId: number; content: string; authority: string; scope: string; classification: number;
         revision: number; validFrom: string | null; validTo: string | null; evidence: string; createdAt: number;
+        memory_type: string | null; emotion_score: number | null; emotion_tags: string | null;
+        confidence: number | null; topic: string | null;
       }>;
-      for (const r of rows) durableByDoc.set(r.docId, r);
+      for (const r of rows) {
+        durableByDoc.set(r.docId, {
+          content: r.content,
+          authority: r.authority,
+          scope: r.scope,
+          classification: r.classification,
+          revision: r.revision,
+          validFrom: r.validFrom,
+          validTo: r.validTo,
+          evidence: r.evidence,
+          createdAt: r.createdAt,
+          memoryType: r.memory_type,
+          emotionScore: r.emotion_score,
+          emotionTags: r.emotion_tags,
+          confidence: r.confidence,
+          topic: r.topic,
+        });
+      }
       const erows = req.db.prepare(
         `SELECT d.id AS docId, stm.topic, stm.evidence_excerpts AS evidenceExcerpts, stm.classification
          FROM recall_documents d JOIN short_term_memories stm ON stm.id = d.record_id AND stm.user_id = d.owner
@@ -1245,6 +1268,19 @@ async function enrichSelected(
         excerpt = rev.content;
         currentness = `historical (as of ${day})`;
       }
+    }
+    // #1980: durable lines carry a plain owner-built metadata prefix. It is
+    // part of the excerpt, so renderOwnedText's byte budget counts it.
+    if (c.layer === "durable" && src) {
+      const prefix = renderDurableMetadataPrefix({
+        memory_type: src.memoryType,
+        created_at: src.createdAt,
+        emotion_score: src.emotionScore,
+        emotion_tags: src.emotionTags,
+        confidence: src.confidence,
+        topic: src.topic,
+      });
+      if (prefix) excerpt = `${prefix}${excerpt}`;
     }
     // Safe grounding quotes from preserved source excerpts.
     const quotes: string[] = [];

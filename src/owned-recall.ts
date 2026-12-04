@@ -625,15 +625,16 @@ function recheckDbSource(
   try {
     if (layer === "durable") {
       const row = db.prepare(
-        "SELECT user_id, revision, classification, encrypted, superseded_by_id FROM long_term_memories WHERE id = ?",
+        "SELECT user_id, revision, classification, encrypted, superseded_by_id, valid_to FROM long_term_memories WHERE id = ?",
       ).get(recordId) as
-        | { user_id: string; revision: number; classification: number; encrypted: number; superseded_by_id: number | null }
+        | { user_id: string; revision: number; classification: number; encrypted: number; superseded_by_id: number | null; valid_to: string | null }
         | undefined;
       if (!row) return `stale-version: durable ${recordId} no longer exists`;
       if (row.user_id !== principal) return `unauthorized-source: durable ${recordId} owner mismatch`;
       if (row.encrypted !== 0 || row.classification > 2) return `restricted-source: durable ${recordId} classification/encryption`;
       if (String(row.revision) !== version) return `stale-version: durable ${recordId} revised`;
       if (row.superseded_by_id !== null) return `superseded: durable ${recordId} replaced`;
+      if (row.valid_to !== null) return `closed: durable ${recordId} no longer active`;
       if (isSuppressedByForget(db, principal, { durableId: recordId })) return `forgotten: durable ${recordId} suppressed`;
       return null;
     }
