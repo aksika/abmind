@@ -144,6 +144,36 @@ describe("createAbmindPiExtension", () => {
     }), expect.stringContaining(":complete"));
   });
 
+  it("keeps a delegated author while capturing under the configured owner", async () => {
+    const host = {
+      session: () => ({
+        principalId: "member",
+        conversationId: "conv-1",
+        purpose: "conversation" as const,
+        origin: "main",
+        memory: true,
+        serveSleep: false,
+      }),
+      turn: () => ({ kind: "user" as const, prompt: "raw user text", owner: "owner" }),
+    };
+    const { pi, client: fake } = extension({ host });
+    const context = ctx();
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, context);
+    await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "host prompt", systemPrompt: "" }, context);
+    await pi.emit("turn_end", {
+      type: "turn_end",
+      message: { role: "assistant", content: [{ type: "text", text: "the answer" }] },
+      toolResults: [],
+    }, context);
+    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context);
+
+    expect(fake.lifecycle.completeTurn).toHaveBeenCalledWith(expect.objectContaining({
+      identity: expect.objectContaining({ principalId: "member", automaticWriteOwner: "owner" }),
+      user: { content: "raw user text" },
+      assistant: { content: "the answer" },
+    }), expect.stringContaining(":complete"));
+  });
+
   it("keeps a memory-off turn out of recall/capture while later owner turns still work", async () => {
     let turnMemory = false;
     const host = {

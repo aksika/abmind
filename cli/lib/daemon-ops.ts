@@ -20,6 +20,7 @@ import {
   type LaunchdServiceDeps,
 } from "../../src/deploy-lib/abmind-launchd-service.js";
 import { queryDaemonServiceState, describeDaemonServiceState } from "../../src/deploy-lib/daemon-service-state.js";
+import { ensureLifecycleWriteOwners } from "../../src/deploy-lib/lifecycle-write-owners.js";
 
 const isLinux = process.platform === "linux";
 const isMac = process.platform === "darwin";
@@ -102,8 +103,9 @@ function daemonSupervisorSummary(): string {
 
 export async function daemonInstall(): Promise<void> {
   const { reconcileDaemonService } = await import("../../src/deploy-lib/abmind-service-reconciler.js");
+  const owners = ensureLifecycleWriteOwners();
   const result = await reconcileDaemonService({
-    releaseChanged: false,
+    releaseChanged: owners.changed,
     activeRelease: { version: "", commit: null, releaseId: "" },
     start: true,
   });
@@ -148,8 +150,9 @@ export function daemonUninstall(): void {
 
 export async function daemonStart(): Promise<void> {
   const { reconcileDaemonService } = await import("../../src/deploy-lib/abmind-service-reconciler.js");
+  const owners = ensureLifecycleWriteOwners();
   const result = await reconcileDaemonService({
-    releaseChanged: false,
+    releaseChanged: owners.changed,
     activeRelease: { version: "", commit: null, releaseId: "" },
     start: true,
   });
@@ -175,6 +178,7 @@ export function daemonStop(): void {
 
 export async function daemonRestart(): Promise<void> {
   const { reconcileDaemonService } = await import("../../src/deploy-lib/abmind-service-reconciler.js");
+  ensureLifecycleWriteOwners();
   const result = await reconcileDaemonService({
     releaseChanged: true,
     activeRelease: { version: "", commit: null, releaseId: "" },

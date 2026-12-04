@@ -54,10 +54,11 @@ export interface AbmindServiceConfig {
   /**
    * #1383 — trusted owner configuration for lifecycle automatic writes.
    * completeTurn/checkpoint over RPC capture only when the call's
-   * automaticWriteOwner names a configured owner AND equals the
-   * authenticated-or-delegated identity principal. Default empty = deny:
-   * caller-selected owners fail closed. Deliberate explicit stores carry
-   * their own authority and are unaffected.
+   * automaticWriteOwner names a configured owner. A remote caller must also
+   * match that owner as its authenticated identity principal; a local host
+   * with private delegation may keep a different identity principal as the
+   * message author. Default empty = deny: caller-selected owners fail closed.
+   * Deliberate explicit stores carry their own authority and are unaffected.
    */
   lifecycleWriteOwners?: readonly string[];
   sleepCoordinator?: SleepCoordinator;

@@ -60,8 +60,11 @@ async function run(): Promise<number> {
 
     // Service reconciliation (#1477)
     const { reconcileDaemonService } = await import('../src/deploy-lib/abmind-service-reconciler.js');
+    const { ensureLifecycleWriteOwners } = await import('../src/deploy-lib/lifecycle-write-owners.js');
+    const owners = ensureLifecycleWriteOwners();
+    if (owners.changed) process.stdout.write(`  Lifecycle write owner: configured\n`);
     const serviceResult = await reconcileDaemonService({
-      releaseChanged: result.changed,
+      releaseChanged: result.changed || owners.changed,
       activeRelease: { version: result.release.version, commit: result.release.commit, releaseId: result.release.releaseId },
       start: true,
     });

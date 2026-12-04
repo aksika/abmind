@@ -34,6 +34,10 @@ export interface PiHostTurnContext {
   readonly kind: TurnKind;
   /** Raw inbound text to capture, before any host-added context. */
   readonly prompt: string;
+  /** Configured automatic-write owner for this turn. Defaults to the
+   *  session principal when absent. The host may keep a different principal
+   *  as the message author (for example the individual chat participant). */
+  readonly owner?: string;
   /** Text to archive when it differs from the live prompt (for example a
    *  scheduled announcement's historical form). Defaults to `prompt`. */
   readonly captureText?: string;

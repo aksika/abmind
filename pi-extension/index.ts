@@ -55,6 +55,9 @@ const TAG = "abmind-pi";
 interface SessionState {
   readonly sessionId: string;
   readonly principalId: string;
+  /** Automatic-write owner for lifecycle capture; the principal stays the
+   *  message author when a host delegates on behalf of its owner. */
+  owner: string;
   readonly conversationId: string;
   readonly generation: number;
   readonly purpose: SessionPurpose;
@@ -94,7 +97,7 @@ function defaultPrincipal(): string {
 
 function identityFor(state: SessionState, turn: number, origin: string): ExecutionIdentity {
   const executionId = `pi:${state.conversationId}:g${state.generation}:turn:${turn}`;
-  return buildHostIdentity({
+  const identity = buildHostIdentity({
     host: "pi",
     principalId: state.principalId,
     conversationId: state.conversationId,
@@ -103,6 +106,10 @@ function identityFor(state: SessionState, turn: number, origin: string): Executi
     purpose: state.purpose,
     generation: state.generation,
   });
+  // The host may delegate the automatic write to its configured owner while
+  // the identity principal remains the message author. The daemon accepts
+  // this only for callers that hold private delegation.
+  return { ...identity, automaticWriteOwner: state.owner };
 }
 
 function joinBlocks(parts: readonly string[]): string {
@@ -150,9 +157,11 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
     const existing = states.get(sessionId);
     if (existing !== undefined) return existing;
     const host = options.host?.session(ctx);
+    const principalId = host?.principalId ?? options.principalId ?? defaultPrincipal();
     const state: SessionState = {
       sessionId,
-      principalId: host?.principalId ?? options.principalId ?? defaultPrincipal(),
+      principalId,
+      owner: principalId,
       conversationId: host?.conversationId ?? sessionId,
       generation: host?.generation ?? 0,
       purpose: host?.purpose ?? "work",
@@ -345,6 +354,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       state.turn += 1;
       state.turnKind = turn.kind;
       state.turnMemory = turn.memory ?? state.memory;
+      state.owner = turn.owner?.trim() || state.principalId;
       state.userText = turn.captureText ?? turn.prompt;
       state.assistantText = "";
       state.tools = [];

@@ -215,6 +215,23 @@ describe("private.lifecycle* RPCs", () => {
     expect(manager.recorded).toEqual([]);
   });
 
+  it("completeTurn records a delegated author under the configured owner", async () => {
+    const res = await service.handle(
+      makeRequest("private.lifecycleCompleteTurn", {
+        identity: identity({ principalId: "member", automaticWriteOwner: PRINCIPAL }),
+        user: { content: "hello" },
+        assistant: { content: "hi" },
+      }, "key-complete-delegated"),
+      makeContext({ allowPrivateDelegation: true }),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.result).toMatchObject({ status: "recorded" });
+    expect(manager.recorded.map(m => [m.userId, m.role])).toEqual([
+      ["member", "user"],
+      ["member", "assistant"],
+    ]);
+  });
+
   it("completeTurn skips when the owner is not configured", async () => {
     const res = await service.handle(
       makeRequest("private.lifecycleCompleteTurn", {
@@ -370,16 +387,16 @@ describe("private.lifecycle* RPCs", () => {
     expect(manager.recorded.map(m => m.userId)).toEqual(["delegated-user"]);
   });
 
-  it("delegated caller naming another owner fails closed", async () => {
+  it("delegated caller naming an unconfigured owner is skipped", async () => {
     const res = await service.handle(
       makeRequest("private.lifecycleCompleteTurn", {
-        identity: { ...identity(), principalId: "delegated-user", automaticWriteOwner: PRINCIPAL },
+        identity: { ...identity(), principalId: "delegated-user", automaticWriteOwner: "other-writer" },
         user: { content: "hello" },
       }, "key-deleg-2"),
       makeContext({ allowPrivateDelegation: true }),
     );
     expect(res.ok).toBe(true);
-    if (res.ok) expect(res.result).toMatchObject({ status: "failed" });
+    if (res.ok) expect(res.result).toMatchObject({ status: "skipped", reason: "not_owner" });
     expect(manager.recorded).toEqual([]);
   });
 

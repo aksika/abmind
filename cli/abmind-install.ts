@@ -309,8 +309,11 @@ async function run(): Promise<number> {
   } else {
     const manifestAfterForSvc = await readManifest(paths.manifest);
     const { reconcileDaemonService } = await import('../src/deploy-lib/abmind-service-reconciler.js');
+    const { ensureLifecycleWriteOwners } = await import('../src/deploy-lib/lifecycle-write-owners.js');
+    const owners = ensureLifecycleWriteOwners();
+    if (owners.changed) process.stdout.write(`✓ lifecycle write owner configured\n`);
     const serviceResult = await reconcileDaemonService({
-      releaseChanged: false,
+      releaseChanged: owners.changed,
       activeRelease: {
         version: manifestAfterForSvc?.version ?? '',
         commit: manifestAfterForSvc?.commit ?? null,

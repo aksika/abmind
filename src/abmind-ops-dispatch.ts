@@ -116,14 +116,17 @@ export function dispatchCapabilities(info: ServiceInfo): Record<string, string> 
 
 /**
  * #1383 — trusted write-ownership gate for lifecycle automatic writes.
- * The writer must be caller-consistent (automaticWriteOwner equals the
- * authenticated-or-delegated identity principal — a caller-selected third
- * party fails) and configured (a member of lifecycleWriteOwners).
+ * The writer must be configured (a member of lifecycleWriteOwners). A remote
+ * caller must also be caller-consistent: automaticWriteOwner equals the
+ * authenticated identity principal. A local host with private delegation may
+ * name the configured owner while the identity principal stays the message
+ * author, so multi-user conversations keep their per-user attribution.
  * Returns the verified writer, a benign skip, or a definitive failure.
  */
 function resolveLifecycleWriter(
   identity: unknown,
   lifecycleOwners: ReadonlySet<string>,
+  allowDelegation: boolean,
 ):
   | { ok: true; writerId: string }
   | { ok: false; failed: boolean; code: string; message: string } {
@@ -134,7 +137,7 @@ function resolveLifecycleWriter(
     || typeof owner !== "string" || !owner.trim()) {
     return { ok: false, failed: true, code: "validation_error", message: "identity.principalId and identity.automaticWriteOwner must be non-empty strings" };
   }
-  if (owner !== principal) {
+  if (owner !== principal && !allowDelegation) {
     return { ok: false, failed: true, code: "unauthorized", message: "automaticWriteOwner must equal the calling principal" };
   }
   if (!lifecycleOwners.has(owner)) {
@@ -190,7 +193,11 @@ export function dispatchLifecycleCompleteTurn(
   sessionState: HostSessionStateStore,
   input: CompleteTurnInput,
 ): AbmindMethodMap["private.lifecycleCompleteTurn"]["output"] {
-  const gate = resolveLifecycleWriter((input as { identity?: unknown }).identity, lifecycleOwners);
+  const gate = resolveLifecycleWriter(
+    (input as { identity?: unknown }).identity,
+    lifecycleOwners,
+    context?.allowPrivateDelegation === true,
+  );
   if (!context) throw new Error("Context required for lifecycle call");
   if (!gate.ok) {
     return (gate.failed
@@ -246,7 +253,11 @@ export function dispatchLifecycleCheckpoint(
   lifecycleOwners: ReadonlySet<string>,
   input: CheckpointInput,
 ): AbmindMethodMap["private.lifecycleCheckpoint"]["output"] {
-  const gate = resolveLifecycleWriter((input as { identity?: unknown }).identity, lifecycleOwners);
+  const gate = resolveLifecycleWriter(
+    (input as { identity?: unknown }).identity,
+    lifecycleOwners,
+    context?.allowPrivateDelegation === true,
+  );
   if (!context) throw new Error("Context required for lifecycle call");
   if (!gate.ok) {
     return (gate.failed
