@@ -29,8 +29,11 @@ export class PiSleepProvider {
   }
 
   async ensureServing(client: AbmindClient, localTrust: boolean): Promise<void> {
-    if (this.stopped || this.handle !== null || this.runner === undefined) return;
+    if (this.handle !== null || this.runner === undefined) return;
     if (!localTrust) return;
+    // session_shutdown stops the old pump; a following session_start in the
+    // same Pi process (plain Pi /new, reload, switch) re-enables serving.
+    this.stopped = false;
     this.starting ??= this.start(client).finally(() => { this.starting = null; });
     await this.starting;
   }
@@ -42,6 +45,9 @@ export class PiSleepProvider {
       this.handle = serveSleep(client, request => runner(request), {
         proposalOnly: true,
         onProgress: event => {
+          // A stopped pump must be startable again on the next hook: forget the
+          // handle before forwarding the event to the host.
+          if (event.type === "stopped") this.handle = null;
           if (event.type === "lease_lost") this.warn(`sleep lease lost: ${event.reason}`);
           if (event.type === "failed") this.warn(`sleep step failed: ${event.reason}`);
           this.onEvent?.({

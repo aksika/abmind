@@ -48,6 +48,7 @@ import { ConfidentialScrubber, messageText } from "./scrub.js";
 import { PiSleepProvider } from "./sleep.js";
 
 const DEFAULT_RPC_TIMEOUT_MS = 10_000;
+const SESSION_END_TIMEOUT_MS = 2_000;
 const DEFAULT_SESSION_CONTEXT_MAX_CHARS = 60_000;
 const TAG = "abmind-pi";
 
@@ -69,6 +70,9 @@ interface SessionState {
   pendingPersona?: string;
   turn: number;
   turnKind: TurnKind;
+  /** Per-turn memory admission; a group or guest turn can be off while the
+   *  session itself remains memory-enabled for later owner turns. */
+  turnMemory: boolean;
   userText: string;
   assistantText: string;
   tools: ToolSummary[];
@@ -163,6 +167,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       pendingBlocks: [],
       turn: 0,
       turnKind: "user",
+      turnMemory: host?.memory ?? true,
       userText: "",
       assistantText: "",
       tools: [],
@@ -230,7 +235,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
   }
 
   async function prepareTurn(state: SessionState, ctx: ExtensionContext, turn: PiHostTurnContext): Promise<void> {
-    if (!state.memory || turn.prompt.trim() === "") return;
+    if (!state.memory || !state.turnMemory || turn.prompt.trim() === "") return;
     const client = await connectedFor(state);
     if (client === null) return;
     const identity = identityFor(state, state.turn, state.origin);
@@ -317,9 +322,11 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       client: (): AbmindClient | null => connectionHolder.current(),
       identity: (): ExecutionIdentity | null => {
         const state = [...states.values()].at(-1);
-        return state !== undefined ? identityFor(state, state.turn, state.origin) : null;
+        if (state === undefined || !state.memory || !state.turnMemory) return null;
+        return identityFor(state, state.turn, state.origin);
       },
       secretStore,
+      ...(options.onRecallDelivered !== undefined ? { onRecallDelivered: options.onRecallDelivered } : {}),
     };
     registerSharedTools(pi, access);
 
@@ -337,13 +344,18 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       const turn = hostTurn(state, ctx, event);
       state.turn += 1;
       state.turnKind = turn.kind;
-      state.userText = turn.prompt;
+      state.turnMemory = turn.memory ?? state.memory;
+      state.userText = turn.captureText ?? turn.prompt;
       state.assistantText = "";
       state.tools = [];
       state.recallObserver = turn.recallObserver;
       state.executionId = identityFor(state, state.turn, state.origin).executionId;
       if (!state.started) await fetchStart(state, state.startReason);
       await prepareTurn(state, ctx, turn);
+      // A session-start hydration may already be queued. Never place owner
+      // memory or the persona into a group/guest/skill turn; keep it pending
+      // for the next owner turn in the same session.
+      if (!state.turnMemory) return undefined;
 
       const result: BeforeAgentStartEventResult = {};
       if (state.pendingPersona !== undefined && !state.personaPlaced) {
@@ -389,7 +401,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
 
     pi.on("turn_end", async (event: TurnEndEvent) => {
       const state = [...states.values()].at(-1);
-      if (state === undefined || !state.memory) return;
+      if (state === undefined || !state.memory || !state.turnMemory) return;
       const text = messageText(event.message);
       if (text.trim() !== "") state.assistantText = state.assistantText === "" ? text : `${state.assistantText}\n\n${text}`;
       const client = connectionHolder.current();
@@ -434,24 +446,40 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       const client = connectionHolder.current();
       if (client !== null && state.memory) {
         try {
-          await connectionHolder.call(
-            client.lifecycle.endSession({ identity: identityFor(state, state.turn, state.origin) }),
+          // End is best-effort and must not delay session replacement when the
+          // daemon is slow or unreachable; the daemon expires idle state.
+          await withTimeout(
+            connectionHolder.call(
+              client.lifecycle.endSession({ identity: identityFor(state, state.turn, state.origin) }),
+              "memory session end",
+            ),
             "memory session end",
+            SESSION_END_TIMEOUT_MS,
           );
         } catch {
-          // End is best-effort; the daemon expires idle state.
+          // Best-effort cleanup: a stale daemon session expires on its own.
         }
       }
       states.delete(state.sessionId);
       contextVersions.clear(state.sessionId);
-      await sleep.stop();
+      try {
+        await withTimeout(sleep.stop(), "sleep stop", SESSION_END_TIMEOUT_MS);
+      } catch {
+        // The pump is already aborted; an unreachable daemon expires the lease.
+      }
       await connectionHolder.close();
     });
 
     pi.on("agent_settled", async (_event: AgentSettledEvent) => {
       const state = [...states.values()].at(-1);
       if (state === undefined) return;
-      if (state.memory && state.turnKind === "user") await captureTurn(state);
+      const syntheticCapture = state.turnKind === "synthetic"
+        && !state.userText.startsWith("[SESSION START]");
+      if (state.memory && state.turnMemory
+        && (state.turnKind === "user" || state.turnKind === "scheduled" || syntheticCapture)) {
+        await captureTurn(state);
+      }
+      state.turnMemory = state.memory;
       state.userText = "";
       state.assistantText = "";
       state.tools = [];
@@ -525,7 +553,10 @@ class HostClientConnection implements ExtensionConnection {
     this.getClient = getClient;
   }
   get remote(): boolean {
-    return (this.getClient() as (AbmindClient & { hasLocalTrust?: boolean }) | null)?.hasLocalTrust === false;
+    // Only a client that explicitly declares local trust may hold the sleep
+    // lease. Host-owned remote clients do not carry the abmind flag.
+    const client = this.getClient() as (AbmindClient & { hasLocalTrust?: boolean }) | null;
+    return client?.hasLocalTrust !== true;
   }
   async get(_logger: { warn(message: string): void }): Promise<{ client: AbmindClient; version: string; memoryTest: boolean } | null> {
     const client = this.getClient();

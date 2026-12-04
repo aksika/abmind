@@ -144,6 +144,97 @@ describe("createAbmindPiExtension", () => {
     }), expect.stringContaining(":complete"));
   });
 
+  it("keeps a memory-off turn out of recall/capture while later owner turns still work", async () => {
+    let turnMemory = false;
+    const host = {
+      session: () => ({
+        principalId: "owner",
+        conversationId: "conv-1",
+        purpose: "conversation" as const,
+        origin: "main",
+        memory: true,
+        serveSleep: false,
+      }),
+      turn: () => ({ kind: "user" as const, prompt: "raw user text", memory: turnMemory }),
+    };
+    const { pi, client: fake } = extension({ host });
+    const context = ctx();
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, context);
+
+    await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "group text", systemPrompt: "" }, context);
+    const recall = pi.tools.find(tool => tool.name === "memory_recall")!;
+    await expect(recall.execute("id", { query: "x" })).rejects.toThrow("unavailable");
+    await pi.emit("turn_end", {
+      type: "turn_end",
+      message: { role: "assistant", content: [{ type: "text", text: "group answer" }] },
+      toolResults: [{ toolName: "read", isError: false, content: [{ type: "text", text: "file body" }] }],
+    }, context);
+    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context);
+    expect(fake.lifecycle.prepareTurn).not.toHaveBeenCalled();
+    expect(fake.lifecycle.observeTool).not.toHaveBeenCalled();
+    expect(fake.lifecycle.completeTurn).not.toHaveBeenCalled();
+
+    turnMemory = true;
+    await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "owner text", systemPrompt: "" }, context);
+    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context);
+    expect(fake.lifecycle.prepareTurn).toHaveBeenCalledTimes(1);
+    expect(fake.lifecycle.completeTurn).toHaveBeenCalledWith(expect.objectContaining({
+      user: { content: "raw user text" },
+    }), expect.stringContaining(":complete"));
+  });
+
+  it("captures a scheduled announcement's historical text, not the live instruction", async () => {
+    const host = {
+      session: () => ({
+        principalId: "owner",
+        conversationId: "conv-1",
+        purpose: "conversation" as const,
+        origin: "main",
+        memory: true,
+        serveSleep: false,
+      }),
+      turn: () => ({
+        kind: "scheduled" as const,
+        prompt: "Announce this result now",
+        captureText: "Historical scheduled-task handoff record.",
+        memory: true,
+      }),
+    };
+    const { pi, client: fake } = extension({ host });
+    const context = ctx();
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, context);
+    await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "custom", systemPrompt: "" }, context);
+    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context);
+
+    expect(fake.lifecycle.prepareTurn).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: "Announce this result now",
+      turn: { kind: "scheduled" },
+    }));
+    expect(fake.lifecycle.completeTurn).toHaveBeenCalledWith(expect.objectContaining({
+      user: { content: "Historical scheduled-task handoff record." },
+    }), expect.stringContaining(":complete"));
+  });
+
+  it("does not archive the synthetic session-start greeting", async () => {
+    const host = {
+      session: () => ({
+        principalId: "owner",
+        conversationId: "conv-1",
+        purpose: "conversation" as const,
+        origin: "main",
+        memory: true,
+        serveSleep: false,
+      }),
+      turn: () => ({ kind: "synthetic" as const, prompt: "[SESSION START] You just came online.", memory: true }),
+    };
+    const { pi, client: fake } = extension({ host });
+    const context = ctx();
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, context);
+    await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "custom", systemPrompt: "" }, context);
+    await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context);
+    expect(fake.lifecycle.completeTurn).not.toHaveBeenCalled();
+  });
+
   it("scrubs a class-3 memory_store literal from every later provider context", async () => {
     const { pi } = extension({ host: HOST });
     const context = ctx();
@@ -181,6 +272,36 @@ describe("createAbmindPiExtension", () => {
 
     await pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, context);
     expect(fake.lifecycle.endSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports successful explicit recall packets to the host observer", async () => {
+    const delivered: unknown[] = [];
+    const pi = new FakePi();
+    const fake = client();
+    (fake.privateMemory as unknown as { recall: ReturnType<typeof vi.fn> }).recall = vi.fn(async () => ({
+      contract: "owned-recall-v1",
+      profile: "recall_normal",
+      packetId: "p1",
+      principal: "owner",
+      status: "ok",
+      items: [],
+      text: "RECALLED",
+      effective: { maxItems: 10, maxOutputBytes: 1000, deadlineMs: 1000, policyVersion: 1 },
+      stageOutcomes: {},
+      omissionReasons: [],
+    }));
+    createAbmindPiExtension({
+      host: HOST,
+      client: fake,
+      onRecallDelivered: (packet) => delivered.push(packet),
+    })(pi as never);
+    const context = ctx();
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, context);
+    await pi.emit("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "p", systemPrompt: "" }, context);
+    const recall = pi.tools.find(tool => tool.name === "memory_recall")!;
+    await recall.execute("id", { query: "x" });
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ text: "RECALLED" });
   });
 
   it("registers the shared tools and refuses when memory is off", async () => {

@@ -20,6 +20,7 @@ export interface SharedToolAccess {
   client(): AbmindClient | null;
   identity(): ExecutionIdentity | null;
   secretStore: SecretHandleStore;
+  onRecallDelivered?(packet: import("../src/owned-recall-contract.js").OwnedRecallPacket): void;
 }
 
 function requireAccess(access: SharedToolAccess): { client: AbmindClient; identity: ExecutionIdentity } {
@@ -44,6 +45,13 @@ export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess):
         switch (definition.name) {
           case "memory_recall": {
             const result = await handleMemoryRecallTool(params, { client, identity });
+            if (result.ok) {
+              try {
+                access.onRecallDelivered?.(result.result);
+              } catch {
+                // Host evidence tracking is best effort; never fail the recall.
+              }
+            }
             text = result.ok ? result.result.text : `${result.code}: ${result.message}`;
             break;
           }

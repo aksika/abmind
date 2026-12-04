@@ -34,6 +34,13 @@ export interface PiHostTurnContext {
   readonly kind: TurnKind;
   /** Raw inbound text to capture, before any host-added context. */
   readonly prompt: string;
+  /** Text to archive when it differs from the live prompt (for example a
+   *  scheduled announcement's historical form). Defaults to `prompt`. */
+  readonly captureText?: string;
+  /** Whether this particular turn may recall and capture. The session flag
+   *  decides whether the extension is loaded; this flag keeps group and guest
+   *  turns out of the owner conversation without disabling later turns. */
+  readonly memory?: boolean;
   /** Receives the recall packet for answer-evidence tracking. */
   readonly recallObserver?: (packet: OwnedRecallPacket) => void;
 }
@@ -64,6 +71,9 @@ export interface AbmindPiOptions {
   readonly sleepRunner?: PiSleepRunner;
   /** Receives served-run lifecycle for host progress/cards. */
   readonly onSleepEvent?: (event: PiSleepEvent) => void;
+  /** Receives each successful explicit memory_recall packet so the host can
+   *  keep answer-support evidence for that execution. */
+  readonly onRecallDelivered?: (packet: OwnedRecallPacket) => void;
   /** An already-connected client owned by the embedding host. When absent the
    * extension opens and closes its own lazy local client. */
   readonly client?: import("../src/abmind-client.js").AbmindClient;
