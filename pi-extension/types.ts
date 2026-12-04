@@ -46,6 +46,13 @@ export interface PiHostContextProvider {
 /** The host's model runner for one sleep completion. */
 export type PiSleepRunner = (request: ServeSleepRequest) => Promise<ServeSleepPromptResult>;
 
+export interface PiSleepEvent {
+  type: "lease_opened" | "waiting_for_lease" | "lease_lost" | "request" | "completed" | "failed" | "stopped";
+  runId?: string;
+  stepId?: string;
+  reason?: string;
+}
+
 export interface AbmindPiOptions {
   readonly host?: PiHostContextProvider;
   /** Default when the host provider does not set one. */
@@ -55,6 +62,8 @@ export interface AbmindPiOptions {
   readonly sessionContextMaxChars?: number;
   /** Host-supplied model runner; without it this session does not serve sleep. */
   readonly sleepRunner?: PiSleepRunner;
+  /** Receives served-run lifecycle for host progress/cards. */
+  readonly onSleepEvent?: (event: PiSleepEvent) => void;
   /** An already-connected client owned by the embedding host. When absent the
    * extension opens and closes its own lazy local client. */
   readonly client?: import("../src/abmind-client.js").AbmindClient;

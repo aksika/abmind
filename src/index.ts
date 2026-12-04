@@ -283,6 +283,7 @@ export type {
   PiHostContextProvider,
   PiHostSessionContext,
   PiHostTurnContext,
+  PiSleepEvent,
   PiSleepRunner,
 } from "../pi-extension/types.js";
 

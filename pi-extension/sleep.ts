@@ -8,18 +8,20 @@
 import { serveSleep } from "../src/sleep-service/serve-sleep.js";
 import type { AbmindClient } from "../src/abmind-client.js";
 import type { ServeSleepHandle } from "../src/sleep-service/serve-sleep.js";
-import type { PiSleepRunner } from "./types.js";
+import type { PiSleepEvent, PiSleepRunner } from "./types.js";
 
 export class PiSleepProvider {
   private readonly runner: PiSleepRunner | undefined;
+  private readonly onEvent: ((event: PiSleepEvent) => void) | undefined;
   private readonly warn: (message: string) => void;
   private handle: ServeSleepHandle | null = null;
   private starting: Promise<void> | null = null;
   private stopped = false;
 
-  constructor(runner: PiSleepRunner | undefined, warn: (message: string) => void) {
+  constructor(runner: PiSleepRunner | undefined, warn: (message: string) => void, onEvent?: (event: PiSleepEvent) => void) {
     this.runner = runner;
     this.warn = warn;
+    this.onEvent = onEvent;
   }
 
   get serving(): boolean {
@@ -42,6 +44,12 @@ export class PiSleepProvider {
         onProgress: event => {
           if (event.type === "lease_lost") this.warn(`sleep lease lost: ${event.reason}`);
           if (event.type === "failed") this.warn(`sleep step failed: ${event.reason}`);
+          this.onEvent?.({
+            type: event.type,
+            ...("runId" in event ? { runId: event.runId } : {}),
+            ...("stepId" in event ? { stepId: event.stepId } : {}),
+            ...("reason" in event ? { reason: event.reason } : {}),
+          });
         },
       });
     } catch (error: unknown) {

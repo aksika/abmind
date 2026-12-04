@@ -139,7 +139,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
   const contextVersions = new ContextVersionHolder();
   const states = new Map<string, SessionState>();
   const secretStore = new SecretHandleStore();
-  const sleep = new PiSleepProvider(options.sleepRunner, warn);
+  const sleep = new PiSleepProvider(options.sleepRunner, warn, options.onSleepEvent);
 
   function stateFor(ctx: ExtensionContext): SessionState {
     const sessionId = ctx.sessionManager.getSessionId();
