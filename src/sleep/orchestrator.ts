@@ -428,7 +428,7 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
     // attribution — declared here so it survives the step-loop scope.
     let budget: LlmBudget | undefined;
 
-    try {
+    {
       if (isResume) {
         const completedCount = Object.values(state.steps).filter(s => s.status === "ok").length;
         state.llmCalls = completedCount;
@@ -599,8 +599,6 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
         // Checkpoint boundary: between step mutations.
         if (signal.aborted) { persistCancelled(); break; }
       }
-    } finally {
-      cleanupCancellation();
     }
 
     if (cancelled) {
@@ -766,43 +764,53 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
     // ── #1838 Part 2a: post-loop settlement (review → questions →
     // watermark/lock gate → audit → GC/wired flush → result). Single call
     // with an explicit input; order preserved in settlement.ts.
-    return settleSleepRun({
-      runId,
-      state,
-      statePath,
-      budget,
-      watermarkTargetTs,
-      memory,
-      sleepData,
-      db,
-      gcCycleSelection: scratch.gcCycleSelection,
-      gcDiagnostic,
-      onEvent: options.onEvent,
-      snapshot,
-      vars,
-      primaryUserId,
-      modelUsed,
-      memoryDir: memoryConfig.memoryDir,
-      wiredResults,
-      terminalModelFailure,
-      newEvidenceRevisions: scratch.newEvidenceRevisions,
-      existingEvidenceRevisions: scratch.existingEvidenceRevisions,
-      loopSnapshot: scratch.proposalByStep.get("open-loops")?.loops ?? null,
-      currentRunNewIds: scratch.currentRunNewIds,
-      acceptedOutputChars: scratch.acceptedOutputChars,
-      stepOrder: steps.map(s => s.name),
-      now,
-      signal,
-      startedAt,
-      acceptance: state.acceptance,
-      manifestHasReview,
-      steppedLevel,
-    });
+    try {
+      return await settleSleepRun({
+        runId,
+        state,
+        statePath,
+        budget,
+        watermarkTargetTs,
+        memory,
+        sleepData,
+        db,
+        gcCycleSelection: scratch.gcCycleSelection,
+        gcDiagnostic,
+        onEvent: options.onEvent,
+        snapshot,
+        vars,
+        primaryUserId,
+        modelUsed,
+        memoryDir: memoryConfig.memoryDir,
+        wiredResults,
+        terminalModelFailure,
+        newEvidenceRevisions: scratch.newEvidenceRevisions,
+        existingEvidenceRevisions: scratch.existingEvidenceRevisions,
+        loopSnapshot: scratch.proposalByStep.get("open-loops")?.loops ?? null,
+        currentRunNewIds: scratch.currentRunNewIds,
+        acceptedOutputChars: scratch.acceptedOutputChars,
+        stepOrder: steps.map(s => s.name),
+        now,
+        signal,
+        startedAt,
+        cycleDeadlineAt,
+        acceptance: state.acceptance,
+        manifestHasReview,
+        steppedLevel,
+      });
+    } catch (err) {
+      // Settlement owns the terminal lock write (#1974 moved it after
+      // labeling). A fault must still release the home for a later resume.
+      if (state.status === "ongoing") {
+        state.status = "failed";
+        writeStateFile(statePath, state);
+      }
+      throw err;
+    }
   } finally {
-    // #1840: cancellation cleanup joins the outer exit path so the durable
-    // already-running return, the no-work return, and setup throws cannot
-    // retain the wall-clock timer or the caller-signal listener. Idempotent,
-    // so the inner step-loop finally calling it again is harmless.
+    // #1840/#1974: cancellation cleanup stays on the outer exit path so the
+    // timer and caller listener remain armed through settlement's awaited
+    // labeling, and every early return still releases them.
     cleanupCancellation();
     activeRunsByMemoryDir.delete(memoryDirKey);
     if (ownsMemory) memory.close();

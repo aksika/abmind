@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import type { Database } from "better-sqlite3";
 import { MemoryManager, getMemoryDb } from "../memory-manager.js";
 import { loadMemoryConfig, type MemoryConfig } from "../memory-config.js";
+import { _resetAbmindEnv } from "../env-schema.js";
 import type { SleepRuntime, SleepCompletionRequest } from "./contracts.js";
 import { resetSleepManifestCache } from "./sleep-manifest.js";
 
@@ -171,9 +172,21 @@ export interface SetupOpts {
   preseedDailyFile?: { date: string; content: string };
   /** #1965: pin the manager's owner snapshot (offer/ask requires an owner). */
   ownerSnapshot?: string;
+  /** #1974: sleep topic labeling. Defaults to disabled so fixture runs never
+   *  depend on a host Ollama; enabled tests point `embeddingUrl` at a local
+   *  deterministic HTTP fixture. */
+  embeddingEnabled?: boolean;
+  embeddingUrl?: string;
+  embeddingModel?: string;
 }
 
 export async function setupTestEnv(opts: SetupOpts = {}): Promise<TestEnv> {
+  // #1974: the env schema treats an absent EMBEDDING_ENABLED as enabled.
+  // Harness runs default to disabled; profile tests point at a fixture URL.
+  process.env["EMBEDDING_ENABLED"] = opts.embeddingEnabled === true ? "true" : "false";
+  if (opts.embeddingUrl !== undefined) process.env["EMBEDDING_URL"] = opts.embeddingUrl;
+  if (opts.embeddingModel !== undefined) process.env["EMBEDDING_MODEL"] = opts.embeddingModel;
+  _resetAbmindEnv();
   const memoryDir = mkdtempSync(join(tmpdir(), "sleep-orch-"));
   const todayIso = opts.today ?? "2026-04-18";
   const todayStr = todayIso.replace(/-/g, "");

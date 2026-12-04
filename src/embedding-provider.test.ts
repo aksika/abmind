@@ -75,7 +75,7 @@ describe("#173 — OllamaProvider", () => {
       "http://localhost:11434/api/embed",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ model: "nomic-embed-text", input: "hello" }),
+        body: JSON.stringify({ model: "nomic-embed-text", input: ["hello"] }),
       }),
     );
     fetchSpy.mockRestore();
@@ -93,17 +93,51 @@ describe("#173 — OllamaProvider", () => {
     fetchSpy.mockRestore();
   });
 
-  it("batchEmbed falls back to sequential single calls (ollama has no batch)", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
-      ok: true,
-      json: async () => ({ embeddings: [[1, 2, 3]] }),
-    } as unknown as Response);
+  it("batchEmbed posts one bounded input array and preserves input order", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const body = JSON.parse((init as RequestInit).body as string) as { input: string[] };
+      return {
+        ok: true,
+        json: async () => ({ embeddings: body.input.map((_, i) => [i, i + 1, i + 2]) }),
+      } as unknown as Response;
+    });
 
     const p = new OllamaProvider("http://x", "m", 3);
     const results = await p.batchEmbed(["a", "b", "c"]);
     expect(results).toHaveLength(3);
     expect(results[0]).toBeInstanceOf(Float32Array);
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(Array.from(results[0]!)).toEqual([0, 1, 2]);
+    expect(Array.from(results[2]!)).toEqual([2, 3, 4]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const firstCall = fetchSpy.mock.calls[0]![1] as RequestInit;
+    expect(JSON.parse(firstCall.body as string)).toMatchObject({ model: "m", input: ["a", "b", "c"] });
+    fetchSpy.mockRestore();
+  });
+
+  it("batchEmbed keeps each request bounded and stops after the first failed batch", async () => {
+    let calls = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      calls++;
+      return { ok: false, status: 500 } as unknown as Response;
+    });
+
+    const p = new OllamaProvider("http://x", "m", 3);
+    const results = await p.batchEmbed(Array.from({ length: 40 }, (_, i) => `t${i}`));
+    expect(results).toHaveLength(40);
+    expect(results.every((result) => result === null)).toBe(true);
+    // First request failed: no later batch may be sent.
+    expect(calls).toBe(1);
+    fetchSpy.mockRestore();
+  });
+
+  it("batchEmbed does not start requests for an already-aborted call", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const controller = new AbortController();
+    controller.abort();
+    const p = new OllamaProvider("http://x", "m", 3);
+    const results = await p.batchEmbed(["a", "b"], { signal: controller.signal });
+    expect(results).toEqual([null, null]);
+    expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
 });

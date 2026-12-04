@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyManifest, packagePaths, readManifest, writeManifest } from '../src/deploy-lib/index.js';
 import { writeSoulPersonalized } from '../src/soul-seeder.js';
+import { applyEmbeddingDisabledIfUnconfigured, applyEmbeddingEnabledSetting } from '../src/embedding-setup.js';
 import { parseInstallFlags } from './abmind-install-args.js';
 
 async function exists(p: string): Promise<boolean> {
@@ -193,6 +194,16 @@ async function run(): Promise<number> {
     depsInstall();
 
     // Step 2: Ollama embedding check
+    const envMemory = join(paths.config, '.env.memory');
+    const updateEmbeddingSetting = (update: (content: string) => string): void => {
+      if (!existsSync(envMemory)) return;
+      const content = readFileSync(envMemory, 'utf-8');
+      const next = update(content);
+      if (next !== content) writeFileSync(envMemory, next);
+    };
+    const recordEmbeddingDisabled = (): void => {
+      updateEmbeddingSetting((content) => applyEmbeddingDisabledIfUnconfigured(content));
+    };
     try {
       const res = await fetch('http://localhost:11434/api/tags');
       if (res.ok) {
@@ -203,21 +214,14 @@ async function run(): Promise<number> {
           await fetch('http://localhost:11434/api/pull', { method: 'POST', body: JSON.stringify({ name: 'nomic-embed-text' }) });
         }
         process.stdout.write(`✓ embedding model available\n`);
-        const envMemory = join(paths.config, '.env.memory');
-        if (existsSync(envMemory)) {
-          const { readFileSync, writeFileSync: wf } = await import('node:fs');
-          let content = readFileSync(envMemory, 'utf-8');
-          if (!content.includes('EMBEDDING_ENABLED=true')) {
-            content = content.replace(/^#?\s*EMBEDDING_ENABLED=.*/m, 'EMBEDDING_ENABLED=true');
-            if (!content.includes('EMBEDDING_ENABLED')) content += '\nEMBEDDING_ENABLED=true\n';
-            wf(envMemory, content);
-          }
-        }
+        updateEmbeddingSetting((content) => applyEmbeddingEnabledSetting(content, true));
       } else {
         process.stdout.write(`⚠ ollama not reachable — embeddings disabled (FTS+trigram still work)\n`);
+        recordEmbeddingDisabled();
       }
     } catch {
       process.stdout.write(`⚠ ollama not running — embeddings disabled (FTS+trigram still work)\n`);
+      recordEmbeddingDisabled();
     }
 
     // Step 3: Encryption passphrase

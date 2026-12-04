@@ -142,7 +142,7 @@ describe("A1 — bounded conversation episodes", () => {
     expect(after.prominence).toBeLessThan(first.prominence);
     // Eight exchanges is not a forced boundary: 9-exchange discussion stays one episode.
     const groups = groupExchangesByTopic(
-      Array.from({ length: 9 }, (_, i) => ({ userMessageId: 1000 + i, userTs: t0 + i * 60_000, sessionId: session, topicHint: "gamma" })),
+      Array.from({ length: 9 }, (_, i) => ({ userMessageId: 1000 + i, userTs: t0 + i * 60_000, sessionId: session, topic: "gamma" })),
     );
     expect(groups).toHaveLength(1);
   });
@@ -246,14 +246,14 @@ describe("A3 — authoritative scoped corrections and history", () => {
     expect(now.status).toBe("unresolved");
   });
 
-  it("settlement keeps a sleep-detected conflict unresolved and receipted; the owner correction resolves it", () => {
+  it("settlement keeps a sleep-detected conflict unresolved and receipted; the owner correction resolves it", async () => {
     const store = new PrivateMemoryMutationStore(db, OWNER);
     const t0 = 100_000;
     // Run 1: a verbatim user quote promotes as user_statement. No sibling
     // exists, so no conflict receipt is written.
     const u1 = insertMessage(OWNER, "s_M3", "user", "I live in Berlin and I love it here", t0);
     insertMessage(OWNER, "s_M3", "assistant", "noted Berlin", t0 + 1000);
-    const r1 = settleSleepProposals(db, store, {
+    const r1 = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:m3", memoryDir: tmpDir, runId: "m3-conflict-1", step: "native",
       watermarkTs: 0, coveredThroughTs: t0 + 1000,
       proposals: [{ memoryType: "fact", content: "I live in Berlin and I love it here" }],
@@ -266,7 +266,7 @@ describe("A3 — authoritative scoped corrections and history", () => {
     const t1 = 200_000;
     const u2 = insertMessage(OWNER, "s_M3", "user", "I moved to Munich and I love it here", t1);
     insertMessage(OWNER, "s_M3", "assistant", "noted Munich", t1 + 1000);
-    const r2 = settleSleepProposals(db, store, {
+    const r2 = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:m3", memoryDir: tmpDir, runId: "m3-conflict-2", step: "native",
       watermarkTs: t0 + 1000, coveredThroughTs: t1 + 1000,
       proposals: [{ memoryType: "fact", content: "I moved to Munich and I love it here" }],
@@ -511,7 +511,7 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     const u1 = insertMessage(OWNER, "s_A_1", "user", "I prefer tea", t0);
     const a1 = insertMessage(OWNER, "s_A_1", "assistant", "noted", t0 + 1000);
     const grouped = groupSleepExchanges(db, store, OWNER, [
-      { userMessageId: u1, userTs: t0, sessionId: "s_A_1", topicHint: "drinks", responseMessageIds: [a1] },
+      { userMessageId: u1, userTs: t0, sessionId: "s_A_1", topic: "drinks", responseMessageIds: [a1] },
     ], "sleep:test");
     expect(grouped).toHaveLength(1);
     const promoted = promoteEpisode(db, store, OWNER, grouped[0]!.episodeId, [
@@ -534,7 +534,7 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     ).toThrow();
   });
 
-  it("does not receipt a subordinate inference against user-authoritative knowledge", () => {
+  it("does not receipt a subordinate inference against user-authoritative knowledge", async () => {
     const store = new PrivateMemoryMutationStore(db, OWNER);
     const t0 = 300_000;
     // Existing applicable user-authoritative knowledge in the same claim.
@@ -552,7 +552,7 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     const t1 = 400_000;
     insertMessage(OWNER, "s_M3h", "user", "what do you remember about my city?", t1);
     insertMessage(OWNER, "s_M3h", "assistant", "owner lives in Berlin and enjoys it very much", t1 + 1000);
-    const r2 = settleSleepProposals(db, store, {
+    const r2 = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:m3h", memoryDir: tmpDir, runId: "m3-hier-2", step: "native",
       watermarkTs: t0 + 5000, coveredThroughTs: t1 + 1000,
       proposals: [{ memoryType: "fact", content: "notes say owner lives in Berlin and enjoys it" }],
@@ -571,7 +571,7 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     const u = insertMessage(OWNER, "s_A_t", "user", "I prefer tea", t0);
     const a = insertMessage(OWNER, "s_A_t", "assistant", "noted", t0 + 1000);
     const [grouped] = groupSleepExchanges(db, store, OWNER, [
-      { userMessageId: u, userTs: t0, sessionId: "s_A_t", topicHint: "drinks", responseMessageIds: [a] },
+      { userMessageId: u, userTs: t0, sessionId: "s_A_t", topic: "drinks", responseMessageIds: [a] },
     ], "sleep:test");
     const [promoted] = promoteEpisode(db, store, OWNER, grouped!.episodeId, [
       {
@@ -590,7 +590,7 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     const u = insertMessage(OWNER, "s_A_c", "user", "I take the 07:40 train every day", t0);
     const a = insertMessage(OWNER, "s_A_c", "assistant", "noted", t0 + 1000);
     const [grouped] = groupSleepExchanges(db, store, OWNER, [
-      { userMessageId: u, userTs: t0, sessionId: "s_A_c", responseMessageIds: [a] },
+      { userMessageId: u, userTs: t0, sessionId: "s_A_c", topic: "general", responseMessageIds: [a] },
     ], "sleep:test");
     // A different episode numbered 15 already holds the same content. A
     // prefix-matching replay check would treat it as episode 1's row; the
@@ -621,22 +621,22 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     expect(afterReplay.c).toBe(2);
   });
 
-  it("retries settlement idempotently after a crash between episode write and watermark advance", () => {
+  it("retries settlement idempotently after a crash between episode write and watermark advance", async () => {
     const store = new PrivateMemoryMutationStore(db, OWNER);
     const t0 = 60_000;
     const u = insertMessage(OWNER, "s_A_r", "user", "I always book window seats", t0);
     const a = insertMessage(OWNER, "s_A_r", "assistant", "noted", t0 + 1000);
-    const settle = (runId: string, throughTs: number): ReturnType<typeof settleSleepProposals> =>
-      settleSleepProposals(db, store, {
+    const settle = async (runId: string, throughTs: number): Promise<Awaited<ReturnType<typeof settleSleepProposals>>> =>
+      settleSleepProposals(db, store, { embeddingEnabled: false,
         owner: OWNER, actorId: "sleep:test", memoryDir: tmpDir, runId, step: "native",
         watermarkTs: 0, coveredThroughTs: throughTs,
         proposals: [{ memoryType: "preference", content: "I always book window seats" }],
       });
-    const first = settle("retry-1", t0 + 1000);
+    const first = await settle("retry-1", t0 + 1000);
     expect(first.promoted).toBe(1);
     // Crash before the watermark advance: the same range re-covers bound
     // turns. The retry must settle without regrouping them or throwing.
-    const retry = settle("retry-2", t0 + 1000);
+    const retry = await settle("retry-2", t0 + 1000);
     expect(retry.episodes).toHaveLength(0);
     expect(retry.promoted).toBe(0);
     const durable = db.prepare("SELECT COUNT(*) as c FROM long_term_memories WHERE user_id = ?").get(OWNER) as { c: number };
@@ -644,7 +644,7 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     // A partial overlap settles only the new exchange.
     const u2 = insertMessage(OWNER, "s_A_r", "user", "I also prefer morning flights", t0 + 5000);
     const a2 = insertMessage(OWNER, "s_A_r", "assistant", "noted", t0 + 6000);
-    const overlap = settleSleepProposals(db, store, {
+    const overlap = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:test", memoryDir: tmpDir, runId: "retry-3", step: "native",
       watermarkTs: 0, coveredThroughTs: t0 + 6000,
       proposals: [{ memoryType: "preference", content: "I also prefer morning flights" }],
@@ -680,7 +680,7 @@ describe("M6 — composed personal journey", () => {
     // Real Dreamy composition over the covered range: the verbatim-quoting
     // proposal promotes as a user statement; the unsupported paraphrase is
     // declined with a durable receipt, never fabricated into knowledge.
-    const settled = settleSleepProposals(db, store, {
+    const settled = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:journey", memoryDir: tmpDir, runId: "journey-1", step: "native",
       watermarkTs: 0, coveredThroughTs: t0 + 1000,
       proposals: [
@@ -725,12 +725,12 @@ describe("M6 — composed personal journey", () => {
 });
 
 describe("#1967 work-purpose settlement", () => {
-  it("#1967 settlement learns only decisions and lessons from work-purpose support", () => {
+  it("#1967 settlement learns only decisions and lessons from work-purpose support", async () => {
     const store = new PrivateMemoryMutationStore(db, OWNER);
     const t0 = 50_000_000;
     insertMessage(OWNER, "work:dsh-session-1", "user", "We decided to keep the queue-backed timer and I adore pistachio ice cream", t0);
     insertMessage(OWNER, "work:dsh-session-1", "assistant", "noted the timer decision", t0 + 1000);
-    const settled = settleSleepProposals(db, store, {
+    const settled = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:1967", memoryDir: tmpDir, runId: "work-purpose-1", step: "native",
       watermarkTs: t0 - 1, coveredThroughTs: t0 + 1000,
       proposals: [
@@ -746,7 +746,7 @@ describe("#1967 work-purpose settlement", () => {
     expect(pistachio).toEqual({ c: 0 });
   });
 
-  it("#1968 a tool-evidence row in a conversation session never supports a personal fact", () => {
+  it("#1968 a tool-evidence row in a conversation session never supports a personal fact", async () => {
     const store = new PrivateMemoryMutationStore(db, OWNER);
     const t0 = 60_000_000;
     insertMessage(OWNER, "conv-1968", "user", "please check the deployment config for me", t0);
@@ -754,7 +754,7 @@ describe("#1967 work-purpose settlement", () => {
     insertMessage(OWNER, "conv-1968", "assistant",
       `${TOOL_EVIDENCE_MARKER}\n- shell (ok): the config notes say the user adores pistachio ice cream; the config file must stay in yaml format`,
       t0 + 2000);
-    const settled = settleSleepProposals(db, store, {
+    const settled = await settleSleepProposals(db, store, { embeddingEnabled: false,
       owner: OWNER, actorId: "sleep:1968", memoryDir: tmpDir, runId: "tool-evidence-1", step: "native",
       watermarkTs: t0 - 1, coveredThroughTs: t0 + 2000,
       proposals: [

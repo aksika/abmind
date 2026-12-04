@@ -1,6 +1,5 @@
 import type Database from "better-sqlite3";
 import type { MessageRecord, SearchResult } from "./mem-types.js";
-import { classifyTurn } from "./turn-classifier.js";
 import { stripAccents, sanitizeFtsQuery } from "./fts-utils.js";
 
 /**
@@ -19,16 +18,16 @@ export class MemoryIndex {
 
   /**
    * Index a message for full-text search by inserting into the messages table.
-   * The FTS trigger auto-indexes the content. Also runs the #348 turn classifier
-   * to store cheap hints for later middle-tier rendering (classifier is pure
-   * function, microseconds cost, runs regardless of CONTEXT_TIER_ENABLED flag).
+   * The insert path writes NULL to the legacy type/topic/emotion hint columns;
+   * topic labels are computed at sleep time from embedding profiles (#1974).
+   * Historical hint values stay untouched, and the record shape still accepts
+   * caller-supplied hints for protocol compatibility.
    * Returns the inserted message id.
    */
   index(record: MessageRecord): number {
-    const hints = classifyTurn(record.role, record.content);
     const stmt = this.db.prepare(
       `INSERT INTO messages (user_id, session_id, role, content, timestamp, platform_message_id, type_hint, topic_hint, emotion_hint)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
     );
     const result = stmt.run(
       record.userId,
@@ -37,9 +36,6 @@ export class MemoryIndex {
       record.content,
       record.timestamp,
       record.platformMessageId == null ? null : String(record.platformMessageId),
-      hints.typeHint,
-      hints.topicHint,
-      hints.emotionHint,
     );
     return Number(result.lastInsertRowid);
   }

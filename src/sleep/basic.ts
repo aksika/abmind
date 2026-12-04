@@ -123,7 +123,7 @@ export async function runBasicCycle(opts: BasicOpts): Promise<BasicResult> {
     // settled exchanges group into episodes, proposals promote only with
     // verbatim source support (else explicit decline, never fabricated).
     const { settleSleepProposals } = await import("../personal-sleep.js");
-    const settled = settleSleepProposals(getMemoryDb(memory)!, memory.editor.getMutationStore(), {
+    const settled = await settleSleepProposals(getMemoryDb(memory)!, memory.editor.getMutationStore(), {
       owner: opts.userId,
       actorId: "sleep:basic",
       memoryDir: opts.memoryConfig.memoryDir,
@@ -132,6 +132,7 @@ export async function runBasicCycle(opts: BasicOpts): Promise<BasicResult> {
       watermarkTs: startMs - 1,
       coveredThroughTs: endMs,
       proposals: parsed.memories.map((m) => ({ memoryType: m.type, content: m.content })),
+      embeddingProvider: memory.getEmbeddingProvider(),
     });
     memoriesStored = settled.promoted;
     if (settled.declined > 0) {

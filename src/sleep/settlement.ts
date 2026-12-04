@@ -13,6 +13,7 @@
 
 import { join } from "node:path";
 import type Database from "better-sqlite3";
+import { getAbmindEnv } from "../env-schema.js";
 import { localISO } from "../local-time.js";
 import { getMemoryDb } from "../memory-manager.js";
 import type { MemoryManager } from "../memory-manager.js";
@@ -87,6 +88,9 @@ export interface SettlementInput {
   now: () => number;
   signal: AbortSignal;
   startedAt: number;
+  /** Absolute cycle deadline, so stepped labeling uses the remaining sleep
+   *  budget and its request aborts with the run. */
+  cycleDeadlineAt?: number;
   /** #1912: code-normalized final acceptance recorded pre-settlement.
    *  Absent only for runs outside the review contract (basic/native levels
    *  or operator manifests without the review step). Optional so
@@ -143,7 +147,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     gcCycleSelection, onEvent, snapshot, vars, primaryUserId, modelUsed, memoryDir,
     wiredResults, terminalModelFailure, newEvidenceRevisions, existingEvidenceRevisions,
     currentRunNewIds, acceptedOutputChars, stepOrder, now, signal, startedAt,
-    acceptance, manifestHasReview, steppedLevel, loopSnapshot,
+    acceptance, manifestHasReview, steppedLevel, loopSnapshot, cycleDeadlineAt,
   } = input;
   // #1807: run-local GC diagnostic continues here — the pre-loop finding wins,
   // a flush-time incompatible artifact only reports when nothing did yet.
@@ -372,13 +376,9 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     acceptanceLine = `Acceptance: unreviewed — no review step in manifest; legacy settlement gates applied.`;
   }
 
-  // Set final status. #1611: a terminal model failure is an explicit
-  // final-status input, independent of essential membership — the sleep
-  // stops without fallback and never reports partial.
-  if (state.status === "ongoing") {
-    state.status = terminalModelFailure || !essentialsOk ? "failed" : "completed";
-    writeStateFile(statePath, state);
-  }
+  // #1974: the lock stays `ongoing` until settlement finishes. Terminal
+  // publication happens after the awaited labeling and grouping phase, so a
+  // concurrent run on this home is still excluded while profiles are pending.
 
   // Checkpoint boundary: before watermark advance.
   // #1860: claims, not booleans, authorize the advance. The watermark moves
@@ -390,6 +390,7 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
   let watermarkAdvanced = false;
   let coverageLine: string | null = null;
   let coveredThroughTs: number | null = null;
+  let cancelledDuringLabeling = false;
   if (essentialsOk && !terminalModelFailure && !signal.aborted && !acceptanceHolds) {
     try {
       const ceiling = coverageCeilingTs(state, primaryUserId, watermarkTargetTs);
@@ -406,7 +407,11 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
         let groupingLine: string | null = null;
         if (steppedLevel) {
           try {
-            const grouping = groupSteppedEpisodes({
+            // The run clock can be injected/frozen in tests; the HTTP deadline
+            // must still be relative to the real clock that aborts requests.
+            const remainingMs = cycleDeadlineAt === undefined ? undefined : Math.max(0, cycleDeadlineAt - now());
+            const labelingDeadlineAt = remainingMs === undefined ? undefined : Date.now() + remainingMs;
+            const grouping = await groupSteppedEpisodes({
               db,
               store: new PrivateMemoryMutationStore(db, sleepData.getOwnerSnapshot()),
               principal: primaryUserId,
@@ -414,13 +419,25 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
               runId,
               ceiling,
               now,
+              embeddingProvider: memory.getEmbeddingProvider(),
+              embeddingEnabled: getAbmindEnv().embeddingEnabled,
+              deadlineAt: labelingDeadlineAt,
+              signal,
             });
-            groupingLine = `Grouping: ${grouping.created} created, ${grouping.replayed} replayed, ${grouping.rejected} rejected; ${grouping.waiting} ungrouped exchange(s) waiting at or below the ceiling.`;
-            logInfo(TAG, `[SLEEP] ${groupingLine}`);
+            if (signal.aborted) {
+              cancelledDuringLabeling = true;
+              groupingHeld = true;
+              coverageLine = "Coverage: episode grouping held — cancelled during labeling; watermark held, messages retained for the next normal run";
+              logWarn(TAG, `[SLEEP] Watermark NOT advanced — ${coverageLine}`);
+            } else {
+              groupingLine = `Grouping: ${grouping.created} created, ${grouping.replayed} replayed, ${grouping.rejected} rejected; ${grouping.waiting} ungrouped exchange(s) waiting at or below the ceiling.`;
+              logInfo(TAG, `[SLEEP] ${groupingLine}`);
+            }
           } catch (err) {
             groupingHeld = true;
             const detail = err instanceof Error ? err.message : String(err);
-            coverageLine = `Coverage: episode grouping held — ${detail}; watermark held, messages retained for the next normal run`;
+            if (signal.aborted) cancelledDuringLabeling = true;
+            coverageLine = `Coverage: episode grouping held — ${detail.slice(0, 200)}; watermark held, messages retained for the next normal run`;
             logWarn(TAG, `[SLEEP] Watermark NOT advanced — ${coverageLine}`);
           }
         }
@@ -440,6 +457,19 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
     logWarn(TAG, "[SLEEP] Watermark NOT advanced — essential steps failed, messages retained for the next normal run");
   } else if (acceptanceHolds) {
     logWarn(TAG, `[SLEEP] Watermark NOT advanced — final acceptance holds destructive settlement (${verdict ?? "unreviewed"}), source work preserved for resume`);
+  }
+
+  // #1974 A6: a cancellation or deadline during labeling prevents episode
+  // writes and watermark advancement. Preserve the run for resume.
+  if (cancelledDuringLabeling) {
+    state.status = "suspended";
+    writeStateFile(statePath, state);
+    const result = projectResult(
+      runId, "cancelled", startedAt, now(), state, /* watermarkAdvanced */ false,
+      /* resumable */ true, undefined, reviewLine, gcDiagnostic, coverageLine,
+    );
+    emitSleepEvent(onEvent, { type: "cycle_finished", runId, result });
+    return result;
   }
 
   // #1860: retained-unclaimed volume per principal and scope. Reported, not
@@ -575,6 +605,14 @@ export async function settleSleepRun(input: SettlementInput): Promise<SleepRunRe
   // both (a downgrade rewrites the step to failed). #1912: held acceptance
   // always preserves source work for resume, even with zero failed steps.
   const resumable = failedEssentials(state).length > 0 || terminalModelFailure !== null || failCount > 0 || acceptanceHolds;
+  // #1974: publish the terminal lock state only after labeling, grouping,
+  // audit and retention work finish, so the run keeps exclusive home
+  // ownership for its whole cancellation-sensitive phase.
+  if (state.status === "ongoing") {
+    const lockStatus: SleepState["status"] = terminalStatus === "failed" ? "failed" : "completed";
+    state.status = lockStatus;
+    writeStateFile(statePath, state);
+  }
   const result = projectResult(runId, terminalStatus, startedAt, now(), state, watermarkAdvanced, resumable, terminalModelFailure, reviewLine, gcDiagnostic, coverageLine, receiptsLine, acceptanceLine, questionsLine, loopsLine);
   emitSleepEvent(onEvent, { type: "cycle_finished", runId, result });
   return result;

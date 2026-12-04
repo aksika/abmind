@@ -15,20 +15,28 @@
 
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
+import { getAbmindEnv } from "./env-schema.js";
+import type { IEmbeddingProvider } from "./embedding-provider.js";
 import { groupExchangesByTopic } from "./personal-episodes.js";
 import { findClaimConflicts } from "./personal-beliefs.js";
 import type { PrivateMemoryMutationStore } from "./private-memory-mutation-store.js";
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
-import { classifyTurn } from "./turn-classifier.js";
 import { writeReceipts } from "./sleep/receipts.js";
 import { CONSUMED_SESSION_SQL, isDurableTypeAllowedForPurpose, purposeOfMessage } from "./sleep/session-classification.js";
 import type { SessionPurpose } from "./sleep/session-classification.js";
+import {
+  GENERAL_TOPIC,
+  TOPIC_LABELING_DEADLINE_MS,
+  builtinTopicProfileSource,
+  labelTopicExchanges,
+  latestEpisodeTopicForSession,
+} from "./sleep/topic-profiles.js";
 
 export type SleepExchangeDescriptor = {
   userMessageId: number;
   userTs: number;
   sessionId: string;
-  topicHint?: string;
+  topic: string;
   responseMessageIds: number[];
 };
 
@@ -57,10 +65,11 @@ export function groupSleepExchanges(
   owner: string,
   exchanges: SleepExchangeDescriptor[],
   actorId: string,
+  opts?: { onReject?: (sourceIds: number[], reason: string) => void },
 ): Array<{ episodeId: number; replayed: boolean }> {
   if (!isPersonalReady(db)) throw new Error("personal learning refused: dataset not ready");
   const groups = groupExchangesByTopic(
-    exchanges.map((e) => ({ userMessageId: e.userMessageId, userTs: e.userTs, sessionId: e.sessionId, topicHint: e.topicHint })),
+    exchanges.map((e) => ({ userMessageId: e.userMessageId, userTs: e.userTs, sessionId: e.sessionId, topic: e.topic })),
   );
   const results: Array<{ episodeId: number; replayed: boolean }> = [];
   // Link returns to the same topic: track last episode per topic.
@@ -80,11 +89,24 @@ export function groupSleepExchanges(
       else sourceIds.push(mid);
     }
     const evidence: Array<{ messageId: number; excerpt: string; classification: number }> = [];
+    let missingText: number | null = null;
     for (const mid of sourceIds) {
       const ex = excerptFor(db, owner, mid);
-      if (ex) evidence.push({ messageId: mid, excerpt: ex.excerpt, classification: ex.classification });
+      if (!ex || !ex.excerpt.trim()) {
+        missingText = mid;
+        break;
+      }
+      evidence.push({ messageId: mid, excerpt: ex.excerpt, classification: ex.classification });
     }
-    if (evidence.length === 0) continue;
+    if (missingText !== null || evidence.length === 0) {
+      opts?.onReject?.(
+        sourceIds,
+        missingText === null
+          ? "group has no preservable evidence"
+          : `source message ${missingText} has no preservable text`,
+      );
+      continue;
+    }
     // Session ids for the group.
     const sessionIds = [...new Set(exchanges.filter((e) => g.sourceMessageIds.includes(e.userMessageId)).map((e) => e.sessionId))];
     const prev = lastByTopic.get(g.topic) ?? null;
@@ -190,10 +212,10 @@ export function promoteEpisode(
  *
  * Loads the settled messages in (watermarkTs, coveredThroughTs], builds
  * complete exchanges (one user turn plus its same-session assistant
- * responses; unfinished turns are excluded and retained), classifies each
- * user turn's topic deterministically, groups into episodes, then promotes
- * each episode from the run's Dreamy proposals with evidence-matched
- * authority. Every proposal and every no-learn episode leaves a durable
+ * responses; unfinished turns are excluded and retained), awaits the shared
+ * embedding-profile labeler, groups into episodes, then promotes each
+ * episode from the run's Dreamy proposals with evidence-matched authority.
+ * Every proposal, rejected group and no-learn episode leaves a durable
  * receipt, so settlement can prove an explicit disposition before any
  * pruning. Failures throw and the caller must not advance the watermark.
  *
@@ -208,7 +230,7 @@ export function promoteEpisode(
  * carries no separate execution id); topic switches and later returns start
  * new episodes via groupExchangesByTopic.
  */
-export function settleSleepProposals(
+export async function settleSleepProposals(
   db: Database.Database,
   store: PrivateMemoryMutationStore,
   opts: {
@@ -220,8 +242,15 @@ export function settleSleepProposals(
     watermarkTs: number;
     coveredThroughTs: number;
     proposals: Array<{ memoryType: string; content: string; contentOriginal?: string }>;
+    /** Configured provider. Required when embeddings are enabled. */
+    embeddingProvider?: IEmbeddingProvider | null;
+    /** Overrides `getAbmindEnv().embeddingEnabled` for tests. */
+    embeddingEnabled?: boolean;
+    /** Finite labeling deadline. Defaults to TOPIC_LABELING_DEADLINE_MS. */
+    labelingDeadlineAt?: number;
+    signal?: AbortSignal;
   },
-): { episodes: Array<{ episodeId: number; replayed: boolean }>; promoted: number; declined: number } {
+): Promise<{ episodes: Array<{ episodeId: number; replayed: boolean }>; promoted: number; declined: number }> {
   if (!isPersonalReady(db)) {
     const state = getPersonalState(db);
     throw new Error(`personal learning refused: dataset is ${state?.state ?? "unknown"} (${state?.reason ?? "unconverted dataset (conversion retired)"})`);
@@ -236,10 +265,11 @@ export function settleSleepProposals(
     id: number; session_id: string; role: string; content: string; timestamp: number;
   }>;
   // Build complete exchanges; unfinished turns stay out and stay retained.
-  const descriptors: SleepExchangeDescriptor[] = [];
-  let open: { userMessageId: number; userTs: number; sessionId: string; topicHint?: string; responseMessageIds: number[] } | null = null;
+  type PendingExchange = Omit<SleepExchangeDescriptor, "topic"> & { text: string };
+  const pending: PendingExchange[] = [];
+  let open: { userMessageId: number; userTs: number; sessionId: string; text: string; responseMessageIds: number[] } | null = null;
   const flushOpen = (): void => {
-    if (open && open.responseMessageIds.length > 0) descriptors.push({ ...open });
+    if (open && open.responseMessageIds.length > 0) pending.push({ ...open });
     open = null;
   };
   for (const row of rows) {
@@ -249,7 +279,7 @@ export function settleSleepProposals(
         userMessageId: row.id,
         userTs: row.timestamp,
         sessionId: row.session_id,
-        topicHint: classifyTurn(row.role, row.content).topicHint ?? undefined,
+        text: row.content,
         responseMessageIds: [],
       };
     } else if (row.role === "assistant" || row.role === "compaction") {
@@ -271,17 +301,7 @@ export function settleSleepProposals(
       for (const id of ids) if (typeof id === "number") boundUserTurns.add(id);
     }
   } catch { /* episodes may predate structural migration in tests */ }
-  const newDescriptors = descriptors.filter((d) => !boundUserTurns.has(d.userMessageId));
-  if (newDescriptors.length === 0) {
-    writeReceipts(opts.memoryDir, [{
-      runId: opts.runId, step: opts.step, principal: opts.owner,
-      opId: `${opts.runId}/${opts.step}/already-settled`, op: "no-learn",
-      disposition: "declined", reason: "every exchange in range is already settled",
-      at: Date.now(),
-    }]);
-    return { episodes: [], promoted: 0, declined: 1 };
-  }
-  if (descriptors.length === 0) {
+  if (pending.length === 0) {
     writeReceipts(opts.memoryDir, [{
       runId: opts.runId, step: opts.step, principal: opts.owner,
       opId: `${opts.runId}/${opts.step}/no-exchanges`, op: "no-learn",
@@ -290,7 +310,49 @@ export function settleSleepProposals(
     }]);
     return { episodes: [], promoted: 0, declined: 1 };
   }
-  const episodes = groupSleepExchanges(db, store, opts.owner, newDescriptors, opts.actorId);
+  const unbound = pending.filter((d) => !boundUserTurns.has(d.userMessageId));
+  if (unbound.length === 0) {
+    writeReceipts(opts.memoryDir, [{
+      runId: opts.runId, step: opts.step, principal: opts.owner,
+      opId: `${opts.runId}/${opts.step}/already-settled`, op: "no-learn",
+      disposition: "declined", reason: "every exchange in range is already settled",
+      at: Date.now(),
+    }]);
+    return { episodes: [], promoted: 0, declined: 1 };
+  }
+  const profiles = builtinTopicProfileSource().snapshot();
+  const labels = await labelTopicExchanges({
+    exchanges: unbound.map((exchange) => ({
+      userMessageId: exchange.userMessageId,
+      userTs: exchange.userTs,
+      sessionId: exchange.sessionId,
+      text: exchange.text,
+    })),
+    profiles,
+    enabled: opts.embeddingEnabled ?? getAbmindEnv().embeddingEnabled,
+    provider: opts.embeddingProvider ?? null,
+    seedTopic: (sessionId, atTs) => latestEpisodeTopicForSession(db, opts.owner, sessionId, atTs, profiles),
+    signal: opts.signal,
+    deadlineAt: opts.labelingDeadlineAt ?? Date.now() + TOPIC_LABELING_DEADLINE_MS,
+  });
+  const descriptors: SleepExchangeDescriptor[] = unbound.map((exchange) => ({
+    userMessageId: exchange.userMessageId,
+    userTs: exchange.userTs,
+    sessionId: exchange.sessionId,
+    topic: labels.get(exchange.userMessageId) ?? GENERAL_TOPIC,
+    responseMessageIds: exchange.responseMessageIds,
+  }));
+  const groupOpId = (sourceIds: number[]): string =>
+    `${opts.runId}/${opts.step}/group-${createHash("sha256").update(sourceIds.join(",")).digest("hex").slice(0, 16)}`;
+  const episodes = groupSleepExchanges(db, store, opts.owner, descriptors, opts.actorId, {
+    onReject: (sourceIds, reason) => {
+      writeReceipts(opts.memoryDir, [{
+        runId: opts.runId, step: opts.step, principal: opts.owner,
+        opId: groupOpId(sourceIds), op: "group", disposition: "rejected",
+        reason, evidence: sourceIds.join(","), at: Date.now(),
+      }]);
+    },
+  });
   // Index episode excerpts for verbatim matching: normalized quote -> source.
   // Role comes from the live message when present, else the persisted excerpt
   // role; an unresolvable role is never treated as the user (no fabricated

@@ -242,7 +242,7 @@ export async function runNativeApply(opts: {
     // Settlement failures return ok:false without advancing the watermark, so
     // unsettled input stays retained and the next run re-covers it.
     const { settleSleepProposals } = await import("../personal-sleep.js");
-    const settled = settleSleepProposals(db, memory.editor.getMutationStore(), {
+    const settled = await settleSleepProposals(db, memory.editor.getMutationStore(), {
       owner: runUserId,
       actorId: "sleep:native",
       memoryDir: opts.memoryConfig.memoryDir,
@@ -251,6 +251,7 @@ export async function runNativeApply(opts: {
       watermarkTs: priorWatermark,
       coveredThroughTs,
       proposals: payload.memories.map((m) => ({ memoryType: m.memory_type, content: m.content_en })),
+      embeddingProvider: memory.getEmbeddingProvider(),
     });
     memoriesStored = settled.promoted;
     if (settled.declined > 0) {

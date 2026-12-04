@@ -16,7 +16,7 @@
 
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import { classifyTurn } from "../turn-classifier.js";
+import type { IEmbeddingProvider } from "../embedding-provider.js";
 import { groupExchangesByTopic } from "../personal-episodes.js";
 import type { EpisodeInput } from "../personal-episodes.js";
 import { groupExchanges, loadPrincipalMessages } from "../personal-exchanges.js";
@@ -25,6 +25,12 @@ import type { PersonalExchange } from "../personal-exchanges.js";
 import { isPersonalReady } from "../personal-schema.js";
 import type { PrivateMemoryMutationStore } from "../private-memory-mutation-store.js";
 import { writeReceipts } from "./receipts.js";
+import {
+  GENERAL_TOPIC,
+  builtinTopicProfileSource,
+  labelTopicExchanges,
+  latestEpisodeTopicForSession,
+} from "./topic-profiles.js";
 
 /** Completed exchanges grouped per stepped run. Bounded so a catch-up night
  *  stays within sleep's normal runtime; remaining history fills in over
@@ -58,6 +64,12 @@ export interface EpisodeGroupingInput {
   ceiling: number;
   now: () => number;
   limit?: number;
+  /** Configured embedding provider. Required when embeddings are enabled. */
+  embeddingProvider: IEmbeddingProvider | null;
+  embeddingEnabled: boolean;
+  /** Remaining sleep deadline and its cancellation signal. */
+  deadlineAt?: number;
+  signal?: AbortSignal;
 }
 
 /** A DB/IO failure is systemic: it is not one group's data problem, so the
@@ -139,7 +151,7 @@ function groupOpId(runId: string, sourceIds: number[]): string {
  * (readiness, DB/IO, receipt persistence) so the caller holds the watermark;
  * per-group data failures are receipted and skipped.
  */
-export function groupSteppedEpisodes(input: EpisodeGroupingInput): EpisodeGroupingResult {
+export async function groupSteppedEpisodes(input: EpisodeGroupingInput): Promise<EpisodeGroupingResult> {
   const { db, store, principal, memoryDir, runId, ceiling, now } = input;
   const limit = input.limit ?? STEPPED_GROUPING_EXCHANGE_LIMIT;
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("episode grouping requires a positive exchange limit");
@@ -150,15 +162,31 @@ export function groupSteppedEpisodes(input: EpisodeGroupingInput): EpisodeGroupi
   const result: EpisodeGroupingResult = { created: 0, replayed: 0, rejected: 0, waiting: exchanges.length };
   if (selected.length === 0) return result;
 
-  // One bounded read covers topic hints and evidence excerpts for this run.
+  // One bounded read covers embedding text and evidence excerpts for this run.
   const sourceIds = selected.flatMap(e => [e.userMessageId, ...e.responseIds]);
   const contents = loadContents(db, principal, sourceIds);
   const byUser = new Map(selected.map(e => [e.userMessageId, e] as const));
+  const profiles = builtinTopicProfileSource().snapshot();
+  const labels = await labelTopicExchanges({
+    exchanges: selected.map(e => ({
+      userMessageId: e.userMessageId,
+      userTs: e.userTs,
+      sessionId: e.sessionId,
+      text: contents.get(e.userMessageId) ?? "",
+    })),
+    profiles,
+    enabled: input.embeddingEnabled,
+    provider: input.embeddingProvider,
+    seedTopic: (sessionId, atTs) => latestEpisodeTopicForSession(db, principal, sessionId, atTs, profiles),
+    signal: input.signal,
+    deadlineAt: input.deadlineAt,
+  });
+  if (input.signal?.aborted) throw new Error("episode grouping aborted before writes");
   const descriptors = selected.map(e => ({
     userMessageId: e.userMessageId,
     userTs: e.userTs,
     sessionId: e.sessionId,
-    topicHint: classifyTurn("user", contents.get(e.userMessageId) ?? "").topicHint ?? undefined,
+    topic: labels.get(e.userMessageId) ?? GENERAL_TOPIC,
   }));
 
   let groupedExchanges = 0;
