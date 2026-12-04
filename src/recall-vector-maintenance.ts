@@ -21,7 +21,7 @@ const TAG = "recall-vectors";
 /** Coalesce a burst of direct stores into one vector run after the burst. */
 export const DURABLE_STORE_VECTOR_DEBOUNCE_MS = 2_000;
 
-export type RecallVectorEmbed = (text: string) => Promise<Float32Array | null>;
+export type RecallVectorEmbed = (text: string, signal: AbortSignal) => Promise<Float32Array | null>;
 
 export interface RecallVectorMaintainerRunOptions {
   /** Delay before starting; a newer request replaces the pending one. */
@@ -33,8 +33,8 @@ export class RecallVectorMaintainer {
   private rerunRequested = false;
   private stopped = false;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private activeRun: Promise<void> | null = null;
   private failureStreak = false;
+  private readonly abortController = new AbortController();
 
   constructor(
     private readonly db: Database.Database,
@@ -73,12 +73,13 @@ export class RecallVectorMaintainer {
   }
 
   /**
-   * Stop future runs. An in-flight run is not awaited: the daemon's shutdown
-   * deadline owns process exit, and the run's result is discarded on return.
+   * Stop future runs and cancel the current provider call. The backfill checks
+   * the signal after every await, before using the database again.
    */
   stop(): void {
     this.stopped = true;
     this.rerunRequested = false;
+    this.abortController.abort();
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -92,36 +93,41 @@ export class RecallVectorMaintainer {
       return;
     }
     this.running = true;
-    this.activeRun = this.runLoop(reason).finally(() => {
-      this.running = false;
-      this.activeRun = null;
-    });
     // runOnce catches every run failure. This fence only protects the loop
     // itself from an unexpected rejection becoming an unhandled promise.
-    void this.activeRun.catch((err: unknown) => {
+    void this.runLoop(reason).catch((err: unknown) => {
       logError(TAG, "vector maintenance loop failed", err);
     });
   }
 
   private async runLoop(reason: string): Promise<void> {
-    let nextReason = reason;
-    for (;;) {
-      await this.runOnce(nextReason);
-      if (!this.rerunRequested || this.stopped) {
+    try {
+      let nextReason = reason;
+      for (;;) {
+        await this.runOnce(nextReason);
+        if (!this.rerunRequested || this.stopped) {
+          this.rerunRequested = false;
+          return;
+        }
         this.rerunRequested = false;
-        return;
+        nextReason = "rerun";
       }
-      this.rerunRequested = false;
-      nextReason = "rerun";
+    } finally {
+      // Clear single-flight ownership before the promise resolves so a
+      // trigger at completion cannot be stranded between loop and cleanup.
+      this.running = false;
     }
   }
 
   private async runOnce(reason: string): Promise<void> {
-    // A disabled provider has no work to report; the next trigger re-checks
-    // configuration after the operator enables embeddings.
-    if (!loadEmbedConfig().enabled) return;
     try {
-      const outcome = await backfillRecallVectors(this.db, this.owner, this.embed);
+      // A disabled provider has no work to report; the next trigger re-checks
+      // configuration after the operator enables embeddings.
+      if (!loadEmbedConfig().enabled) return;
+      const signal = this.abortController.signal;
+      const outcome = await backfillRecallVectors(
+        this.db, this.owner, (text) => this.embed(text, signal), { signal },
+      );
       if (this.stopped) return;
       this.reportOutcome(reason, outcome);
     } catch (err) {
@@ -131,10 +137,13 @@ export class RecallVectorMaintainer {
   }
 
   private reportOutcome(reason: string, outcome: RecallVectorBackfillOutcome): void {
-    if (outcome.reason === "provider-unavailable") {
+    if (!outcome.ok) {
       if (!this.failureStreak) {
         this.failureStreak = true;
-        logWarn(TAG, `${reason}: embedding provider unavailable; vectors retry on the next trigger`);
+        const detail = outcome.reason === "provider-unavailable"
+          ? "embedding provider unavailable"
+          : `vector maintenance failed (${outcome.reason ?? "unknown"})`;
+        logWarn(TAG, `${reason}: ${detail}; vectors retry on the next trigger`);
       }
       return;
     }

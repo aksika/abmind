@@ -27,6 +27,7 @@ import { OWNED_RECALL_CONTRACT } from "./owned-recall-contract.js";
 import { resetEmbedGateForTests, embedGateStatus } from "./owned-embedding-gate.js";
 import { resetContinuationsForTests } from "./owned-continuation.js";
 import type { IEmbeddingProvider } from "./embedding-provider.js";
+import { getAbmindEnv } from "./env-schema.js";
 
 const OWNER = "pipeline-owner";
 
@@ -190,20 +191,21 @@ describe("mapped database stages", () => {
   });
 
   it("serves Se cosine matches when vectors exist, and honest outcomes when they do not", async () => {
+    const dimensions = getAbmindEnv().embeddingDimensions || 8;
     seedDurable("the harbor ferry departs at nine");
     build();
     const noVec = await runOwnedPipeline(pipelineReq({ anchorText: "harbor ferry" }));
     expect(noVec.stageOutcomes.Se?.status).toBe("no-provider");
-    const withProvider = await runOwnedPipeline(pipelineReq({ anchorText: "harbor ferry", embeddingProvider: fakeProvider(unitVector(8, 1)) }));
+    const withProvider = await runOwnedPipeline(pipelineReq({ anchorText: "harbor ferry", embeddingProvider: fakeProvider(unitVector(dimensions, 1)) }));
     // Provider works but no doc vectors exist yet: completed with zero hits,
     // not a masqueraded negative.
     expect(withProvider.stageOutcomes.Se?.status).toBe("completed");
     expect(withProvider.stageOutcomes.Se?.hitCount).toBe(0);
     // Backfill with a fake embedder, then Se admits on cosine.
-    const filled = await backfillRecallVectors(db, OWNER, fakeEmbed(unitVector(8, 1)));
+    const filled = await backfillRecallVectors(db, OWNER, fakeEmbed(unitVector(dimensions, 1)));
     expect(filled.ok).toBe(true);
     expect(filled.computed).toBe(1);
-    const admitted = await runOwnedPipeline(pipelineReq({ anchorText: "harbor ferry", embeddingProvider: fakeProvider(unitVector(8, 1)) }));
+    const admitted = await runOwnedPipeline(pipelineReq({ anchorText: "harbor ferry", embeddingProvider: fakeProvider(unitVector(dimensions, 1)) }));
     expect(admitted.stageOutcomes.Se?.status).toBe("completed");
   });
 });

@@ -96,7 +96,7 @@ export async function runDiagnostics(deps: { manager: MemoryManager; memoryDir: 
         results.push(warn(
           "recall-vectors",
           "recall vectors",
-          `${status.vectorsIndexed}/${status.indexedDocuments} documents embedded; daemon upkeep will catch up`,
+          `${status.vectorsIndexed}/${status.indexedDocuments} documents embedded; check daemon upkeep and embedding provider`,
         ));
       }
     } catch {

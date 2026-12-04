@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { generateSignature } from "./signature-generator.js";
 import { isSuppressedByForget } from "./personal-forget.js";
 import { loadEmbedConfig } from "./ollama-embed.js";
+import { getAbmindEnv } from "./env-schema.js";
 
 export const RECALL_PROJECTION_VERSION = 1;
 
@@ -951,6 +952,18 @@ export function recallProjectionStatus(db: Database.Database): {
 } {
   const snap = getProjectionState(db);
   let indexedDocuments = 0, vectorsIndexed = 0;
+  let embeddingConfigured = false;
+  let embeddingModel: string | null = null;
+  let embeddingDimensions: number | null = null;
+  try {
+    const config = loadEmbedConfig();
+    embeddingConfigured = config.enabled;
+    embeddingModel = config.model;
+    const dimensions = getAbmindEnv().embeddingDimensions;
+    embeddingDimensions = dimensions > 0 ? dimensions : null;
+  } catch {
+    // An unreadable embedding configuration cannot establish vector coverage.
+  }
   if (snap.servingGeneration !== null && tableExists(db, "recall_documents")) {
     try {
       indexedDocuments = (db.prepare("SELECT COUNT(*) AS c FROM recall_documents WHERE owner IS NOT NULL AND generation = ?")
@@ -960,17 +973,13 @@ export function recallProjectionStatus(db: Database.Database): {
     }
     try {
       vectorsIndexed = (db.prepare(
-        "SELECT COUNT(*) AS c FROM recall_vectors WHERE doc_id IN (SELECT id FROM recall_documents WHERE generation = ?)",
-      ).get(snap.servingGeneration) as { c: number }).c;
+        `SELECT COUNT(*) AS c FROM recall_vectors v JOIN recall_documents d ON d.id = v.doc_id
+         WHERE d.generation = ? AND v.model = ? AND v.source_version = d.source_version
+           AND (? IS NULL OR v.dim = ?)`,
+      ).get(snap.servingGeneration, embeddingModel, embeddingDimensions, embeddingDimensions) as { c: number }).c;
     } catch {
       vectorsIndexed = 0;
     }
-  }
-  let embeddingConfigured = false;
-  try {
-    embeddingConfigured = loadEmbedConfig().enabled;
-  } catch {
-    embeddingConfigured = false;
   }
   return {
     state: snap.state, servingGeneration: snap.servingGeneration,
@@ -994,8 +1003,8 @@ export interface RecallVectorBackfillOutcome {
  * for serving-generation documents missing a compatible vector, then
  * CAS-publishes each against its captured source version: a changed source
  * invalidates the captured vector instead of publishing it. Never compares
- * incompatible vectors — a model/dimension mismatch rebuilds the owner's
- * vectors from scratch. Absent vectors degrade Se; they never block
+ * incompatible vectors — a model/dimension mismatch replaces affected
+ * vectors as their replacements become available. Absent vectors degrade Se; they never block
  * deterministic recall. Derived-only: no backup gate, but the personal
  * route must be ready.
  */
@@ -1005,20 +1014,29 @@ export async function backfillRecallVectors(
   db: Database.Database,
   owner: string,
   embed: (text: string) => Promise<Float32Array | null>,
+  options: { readonly signal?: AbortSignal } = {},
 ): Promise<RecallVectorBackfillOutcome> {
   const config = loadEmbedConfig();
   if (!config.enabled) return { ok: false, computed: 0, skipped: 0, model: null, dim: null, reason: "embeddings-disabled" };
+  const configuredDimensions = getAbmindEnv().embeddingDimensions;
+  const expectedDimensions = configuredDimensions > 0 ? configuredDimensions : null;
+  const cancelled = (computed: number, skipped: number, dim: number | null): RecallVectorBackfillOutcome =>
+    ({ ok: false, computed, skipped, model: config.model, dim, reason: "cancelled" });
+  if (options.signal?.aborted) return cancelled(0, 0, null);
   const gen = servingGeneration(db);
   if (gen === null || !tableExists(db, "recall_documents")) {
     return { ok: true, computed: 0, skipped: 0, model: config.model, dim: null, reason: "no-serving-generation" };
   }
-  let docs: Array<{ docId: number; text: string; sourceVersion: string }>;
+  type PendingDoc = { docId: number; text: string; sourceVersion: string };
+  const pendingDocs = (dimensions: number | null): PendingDoc[] => db.prepare(
+    `SELECT d.id AS docId, d.safe_text AS text, d.source_version AS sourceVersion
+     FROM recall_documents d LEFT JOIN recall_vectors v ON v.doc_id = d.id AND v.model = ?
+       AND v.source_version = d.source_version AND (? IS NULL OR v.dim = ?)
+     WHERE d.owner = ? AND d.generation = ? AND v.doc_id IS NULL`,
+  ).all(config.model, dimensions, dimensions, owner, gen) as PendingDoc[];
+  let docs: PendingDoc[];
   try {
-    docs = db.prepare(
-      `SELECT d.id AS docId, d.safe_text AS text, d.source_version AS sourceVersion
-       FROM recall_documents d LEFT JOIN recall_vectors v ON v.doc_id = d.id AND v.model = ? AND v.source_version = d.source_version
-       WHERE d.owner = ? AND d.generation = ? AND v.doc_id IS NULL`,
-    ).all(config.model, owner, gen) as typeof docs;
+    docs = pendingDocs(expectedDimensions);
   } catch {
     return { ok: false, computed: 0, skipped: 0, model: config.model, dim: null, reason: "registry-unreadable" };
   }
@@ -1027,28 +1045,28 @@ export async function backfillRecallVectors(
   const first = docs[0];
   if (!first) return { ok: true, computed: 0, skipped: 0, model: config.model, dim: null, reason: "vectors-current" };
   const probe = await embed(first.text.slice(0, RECALL_VECTOR_TEXT_CHARS));
+  if (options.signal?.aborted) return cancelled(0, docs.length, null);
   if (!probe) return { ok: false, computed: 0, skipped: docs.length, model: config.model, dim: null, reason: "provider-unavailable" };
   const dim = probe.length;
+  if (dim === 0 || (expectedDimensions !== null && dim !== expectedDimensions)) {
+    return { ok: false, computed: 0, skipped: docs.length, model: config.model, dim, reason: "dimension-mismatch" };
+  }
   try {
-    const incompatible = db.prepare(
-      `SELECT COUNT(*) AS c FROM recall_vectors WHERE doc_id IN (SELECT id FROM recall_documents WHERE owner = ? AND generation = ?) AND (model != ? OR dim != ?)`,
-    ).get(owner, gen, config.model, dim) as { c: number };
-    if (incompatible.c > 0) {
-      db.prepare(
-        "DELETE FROM recall_vectors WHERE doc_id IN (SELECT id FROM recall_documents WHERE owner = ? AND generation = ?)",
-      ).run(owner, gen);
-    }
+    // The provider probe establishes the real dimension, including when no
+    // dimension was configured. Include new or incompatible rows observed
+    // during the await without deleting vectors ahead of their replacements.
+    docs = pendingDocs(dim);
   } catch {
     return { ok: false, computed: 0, skipped: docs.length, model: config.model, dim, reason: "vector-store-unreadable" };
   }
   let computed = 0, skipped = 0;
   const vectors = new Map<number, Float32Array>([[first.docId, probe]]);
-  for (const doc of docs) {
+  for (const [index, doc] of docs.entries()) {
+    if (options.signal?.aborted) return cancelled(computed, skipped + docs.length - index, dim);
     const vector = vectors.get(doc.docId) ?? await embed(doc.text.slice(0, RECALL_VECTOR_TEXT_CHARS));
-    if (!vector || vector.length !== dim) {
-      skipped++;
-      continue;
-    }
+    if (options.signal?.aborted) return cancelled(computed, skipped + docs.length - index, dim);
+    if (!vector) return { ok: false, computed, skipped: skipped + docs.length - index, model: config.model, dim, reason: "provider-unavailable" };
+    if (vector.length !== dim) return { ok: false, computed, skipped: skipped + docs.length - index, model: config.model, dim, reason: "dimension-mismatch" };
     try {
       const current = db.prepare("SELECT source_version FROM recall_documents WHERE id = ?").get(doc.docId) as { source_version: string } | undefined;
       if (!current || current.source_version !== doc.sourceVersion) {
@@ -1056,12 +1074,16 @@ export async function backfillRecallVectors(
         continue;
       }
       const changed = db.prepare(
-        "INSERT INTO recall_vectors (doc_id, model, dim, vector, source_version) VALUES (?, ?, ?, ?, ?) ON CONFLICT(doc_id) DO UPDATE SET vector = excluded.vector, model = excluded.model, dim = excluded.dim, source_version = excluded.source_version WHERE recall_vectors.source_version != excluded.source_version",
+        `INSERT INTO recall_vectors (doc_id, model, dim, vector, source_version) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(doc_id) DO UPDATE SET vector = excluded.vector, model = excluded.model, dim = excluded.dim,
+           source_version = excluded.source_version
+         WHERE recall_vectors.source_version != excluded.source_version
+            OR recall_vectors.model != excluded.model OR recall_vectors.dim != excluded.dim`,
       ).run(doc.docId, config.model, dim, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength), doc.sourceVersion).changes;
       if (changed > 0) computed++;
       else skipped++;
     } catch {
-      skipped++;
+      return { ok: false, computed, skipped: skipped + docs.length - index, model: config.model, dim, reason: "vector-store-unwritable" };
     }
   }
   return { ok: true, computed, skipped, model: config.model, dim };

@@ -26,6 +26,7 @@ import {
   validateOwnedRecallRequest,
 } from "./owned-recall-contract.js";
 import type { OwnedRecallRequest } from "./owned-recall-contract.js";
+import { getAbmindEnv } from "./env-schema.js";
 
 const OWNER = "owned-recall-owner";
 const INTRUDER = "owned-recall-intruder";
@@ -423,7 +424,8 @@ describe("context bounds and lifecycle", () => {
     build();
     // Same query vector as every document: without the profile layer gate,
     // Se would admit the episode into a fast packet.
-    const filled = await backfillRecallVectors(db(), OWNER, fakeEmbed(unitVector(8, 2)));
+    const dimensions = getAbmindEnv().embeddingDimensions || 8;
+    const filled = await backfillRecallVectors(db(), OWNER, fakeEmbed(unitVector(dimensions, 2)));
     expect(filled.computed).toBe(2);
     const fast = await ownedRecall(mm, {
       contract: OWNED_RECALL_CONTRACT,

@@ -198,9 +198,9 @@ export class AbmindServiceHost {
       // #1983: only the long-running daemon owns vector upkeep. Embedded
       // owners are short-lived and would race the daemon on each call.
       if (this.config_.mode === "daemon") {
-        this.vectorMaintainer_ = new RecallVectorMaintainer(db!, ownerSnapshot, (text) => {
+        this.vectorMaintainer_ = new RecallVectorMaintainer(db!, ownerSnapshot, (text, signal) => {
           const provider = manager.getEmbeddingProvider();
-          return provider ? provider.embedText(text) : Promise.resolve(null);
+          return provider ? provider.embedText(text, { signal }) : Promise.resolve(null);
         });
       }
 

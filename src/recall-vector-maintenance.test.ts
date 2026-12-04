@@ -24,7 +24,7 @@ import { getMemoryDb } from "./memory-manager.js";
 import { makeMemoryTestConfig } from "./test-helpers.js";
 import { setPersonalState } from "./personal-schema.js";
 import { storeDurable } from "./personal-durable.js";
-import { buildRecallProjection, recallProjectionStatus } from "./recall-projection-build.js";
+import { backfillRecallVectors, buildRecallProjection, recallProjectionStatus } from "./recall-projection-build.js";
 import { RecallVectorMaintainer } from "./recall-vector-maintenance.js";
 import { ownedRecall } from "./owned-recall.js";
 import { OWNED_RECALL_CONTRACT } from "./owned-recall-contract.js";
@@ -48,8 +48,9 @@ function vectorFor(text: string): Float32Array {
 
 interface EmbedFixture {
   url: string;
-  mode: "ok" | "fail";
+  mode: "ok" | "fail" | "hang";
   requests: number;
+  aborted: number;
   close: () => Promise<void>;
 }
 
@@ -58,6 +59,7 @@ async function createEmbedFixture(): Promise<EmbedFixture> {
     url: "",
     mode: "ok",
     requests: 0,
+    aborted: 0,
     close: async () => {},
   };
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
@@ -73,6 +75,10 @@ async function createEmbedFixture(): Promise<EmbedFixture> {
       fixture.requests++;
       if (fixture.mode === "fail") {
         response.writeHead(500).end("fixture failure");
+        return;
+      }
+      if (fixture.mode === "hang") {
+        response.on("close", () => { if (!response.writableEnded) fixture.aborted++; });
         return;
       }
       let input: string[] = [];
@@ -136,6 +142,7 @@ afterAll(async () => {
 beforeEach(() => {
   fixture.mode = "ok";
   fixture.requests = 0;
+  fixture.aborted = 0;
   tmpDir = mkdtempSync(join(tmpdir(), "recall-vectors-"));
   const home = join(tmpDir, "home");
   mkdirSync(home, { recursive: true });
@@ -307,6 +314,24 @@ describe("daemon recall vector upkeep", () => {
       await host.stop();
     }
   });
+
+  it("cancels the active provider request when the daemon shuts down", async () => {
+    const db = openReadyDb(tmpDir);
+    seedDurable(db, "first pending document");
+    seedDurable(db, "second pending document");
+    expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+    db.close();
+    fixture.mode = "hang";
+
+    const host = await startDaemonHost(tmpDir);
+    try {
+      await waitFor(() => fixture.requests === 1);
+    } finally {
+      await host.stop();
+    }
+    await waitFor(() => fixture.aborted === 1);
+    expect(fixture.requests).toBe(1);
+  });
 });
 
 describe("RecallVectorMaintainer", () => {
@@ -364,6 +389,69 @@ describe("RecallVectorMaintainer", () => {
       expect(embeds).toBe(2);
     } finally {
       maintainer.stop();
+      db.close();
+    }
+  });
+
+  it("stops and reports a provider failure in the middle of a batch, then catches up on the next trigger", async () => {
+    const db = openReadyDb(tmpDir);
+    for (const text of ["first", "second", "third"]) seedDurable(db, text);
+    expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+    let embeds = 0;
+    let providerUp = false;
+    const maintainer = new RecallVectorMaintainer(db, OWNER, async () => {
+      embeds++;
+      return providerUp || embeds === 1 ? axis(1) : null;
+    });
+    setLogLevel("low");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      maintainer.requestRun("partial");
+      await waitFor(() => !maintainer.isRunning);
+      expect(embeds).toBe(2);
+      expect(vectorCount(db)).toBe(1);
+      expect(errors.mock.calls.some((args) => String(args[0]).includes("embedding provider unavailable"))).toBe(true);
+
+      providerUp = true;
+      maintainer.requestRun("recovered");
+      await waitFor(() => !maintainer.isRunning);
+      expect(vectorCount(db)).toBe(3);
+      expect(embeds).toBe(4);
+    } finally {
+      maintainer.stop();
+      errors.mockRestore();
+      db.close();
+    }
+  });
+
+  it("rebuilds incompatible vectors and reports only vectors usable by the configured model and dimensions", async () => {
+    const db = openReadyDb(tmpDir);
+    for (const text of ["first", "second", "third"]) seedDurable(db, text);
+    expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+    try {
+      expect((await backfillRecallVectors(db, OWNER, async () => axis(1))).computed).toBe(3);
+      const ids = db.prepare("SELECT id FROM recall_documents ORDER BY id").all() as Array<{ id: number }>;
+      db.prepare("UPDATE recall_vectors SET model = 'old-model' WHERE doc_id = ?").run(ids[0]!.id);
+      db.prepare("UPDATE recall_vectors SET dim = 4 WHERE doc_id = ?").run(ids[1]!.id);
+      expect(recallProjectionStatus(db).vectorsIndexed).toBe(1);
+
+      const outcome = await backfillRecallVectors(db, OWNER, async () => axis(1));
+      expect(outcome).toMatchObject({ ok: true, computed: 2 });
+      expect(recallProjectionStatus(db).vectorsIndexed).toBe(3);
+
+      // A dimension-only change must be noticed even when every model and
+      // source version still matches.
+      db.prepare("UPDATE recall_vectors SET dim = 4 WHERE doc_id = ?").run(ids[1]!.id);
+      expect(recallProjectionStatus(db).vectorsIndexed).toBe(2);
+      expect((await backfillRecallVectors(db, OWNER, async () => axis(1))).computed).toBe(1);
+      expect(recallProjectionStatus(db).vectorsIndexed).toBe(3);
+
+      // An unexpected provider dimension must not erase the existing vectors.
+      db.prepare("UPDATE recall_vectors SET model = 'old-model' WHERE doc_id = ?").run(ids[0]!.id);
+      const mismatch = await backfillRecallVectors(db, OWNER, async () => new Float32Array(4));
+      expect(mismatch).toMatchObject({ ok: false, reason: "dimension-mismatch" });
+      expect(vectorCount(db)).toBe(3);
+    } finally {
       db.close();
     }
   });
