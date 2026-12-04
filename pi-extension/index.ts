@@ -480,8 +480,12 @@ class AbmindConnectionHolder {
   }
 
   forPrincipal(principalId: string): ExtensionConnection {
-    if (this.options.client !== undefined) {
-      if (this.connection === null) this.connection = new HostClientConnection(this.options.client, this.options.remote === true);
+    if (this.options.getClient !== undefined || this.options.client !== undefined) {
+      if (this.connection === null) {
+        this.connection = new HostClientConnection(
+          this.options.getClient ?? (() => this.options.client ?? null),
+        );
+      }
       return this.connection;
     }
     if (this.connection !== null && this.principal === principalId) return this.connection;
@@ -497,7 +501,7 @@ class AbmindConnectionHolder {
   }
 
   current(): AbmindClient | null {
-    return this.options.client ?? this.connection?.currentClient() ?? null;
+    return this.options.getClient?.() ?? this.options.client ?? this.connection?.currentClient() ?? null;
   }
 
   async call<T>(operation: Promise<T>, label: string): Promise<T> {
@@ -505,7 +509,7 @@ class AbmindConnectionHolder {
   }
 
   async close(): Promise<void> {
-    if (this.options.client !== undefined) return;
+    if (this.options.getClient !== undefined || this.options.client !== undefined) return;
     const connection = this.connection;
     this.connection = null;
     this.principal = "";
@@ -516,20 +520,22 @@ class AbmindConnectionHolder {
 /** Structural stand-in used when the embedding host owns the client: the
  * extension must not close a connection it did not open. */
 class HostClientConnection implements ExtensionConnection {
-  readonly remote: boolean;
-  private readonly client: AbmindClient;
-  constructor(client: AbmindClient, remote: boolean) {
-    this.client = client;
-    this.remote = remote;
+  private readonly getClient: () => AbmindClient | null;
+  constructor(getClient: () => AbmindClient | null) {
+    this.getClient = getClient;
   }
-  async get(_logger: { warn(message: string): void }): Promise<{ client: AbmindClient; version: string; memoryTest: boolean }> {
-    return { client: this.client, version: "host", memoryTest: false };
+  get remote(): boolean {
+    return (this.getClient() as (AbmindClient & { hasLocalTrust?: boolean }) | null)?.hasLocalTrust === false;
+  }
+  async get(_logger: { warn(message: string): void }): Promise<{ client: AbmindClient; version: string; memoryTest: boolean } | null> {
+    const client = this.getClient();
+    return client === null ? null : { client, version: "host", memoryTest: false };
   }
   call<T>(operation: Promise<T>, label: string): Promise<T> {
     return withTimeout(operation, label, DEFAULT_RPC_TIMEOUT_MS);
   }
-  currentClient(): AbmindClient {
-    return this.client;
+  currentClient(): AbmindClient | null {
+    return this.getClient();
   }
   async close(): Promise<void> {}
 }
