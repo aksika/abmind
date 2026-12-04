@@ -117,6 +117,25 @@ describe("labelTopicExchanges", () => {
     expect(seeds).toEqual([["a", 0], ["b", 0]]);
   });
 
+  it("normalizes declared profile labels and descriptions before matching", async () => {
+    const { provider, calls } = fakeProvider({
+      "profile alpha": [1, 0],
+      "profile beta": [0, 1],
+      "alpha one": [1, 0],
+    });
+    const labels = await labelTopicExchanges({
+      exchanges: [exchange(1, 0, "alpha one")],
+      profiles: [
+        { label: " alpha ", description: " profile alpha " },
+        { label: "beta ", description: "profile beta" },
+      ],
+      enabled: true,
+      provider,
+    });
+    expect(labels.get(1)).toBe("alpha");
+    expect(calls[0]).toEqual(["profile alpha", "profile beta"]);
+  });
+
   it("uses stable profile order for equal scores", async () => {
     const { provider } = fakeProvider({
       "profile alpha": [1, 0],
@@ -209,6 +228,9 @@ describe("latestEpisodeTopicForSession", () => {
       insert.run("owner", "beta", 2000, JSON.stringify(["s1"]));
       insert.run("owner", "alpha", 3000, JSON.stringify(["s2"]));
       expect(latestEpisodeTopicForSession(db, "owner", "s1", 4000, PROFILES)).toBe("beta");
+      expect(latestEpisodeTopicForSession(db, "owner", "s1", 4000, [
+        { label: " beta ", description: "profile beta" },
+      ])).toBe("beta");
       // Different owner, different session, and an expired gap give no seed.
       expect(latestEpisodeTopicForSession(db, "other", "s1", 4000, PROFILES)).toBeNull();
       expect(latestEpisodeTopicForSession(db, "owner", "s3", 4000, PROFILES)).toBeNull();

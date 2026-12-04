@@ -125,17 +125,19 @@ export function normalizeTopicText(raw: string): string | null {
   return collapsed.slice(0, MAX_TOPIC_TEXT_CHARS);
 }
 
-function validateProfiles(profiles: readonly TopicProfile[]): void {
+function normalizedProfiles(profiles: readonly TopicProfile[]): TopicProfile[] {
   if (profiles.length === 0) throw new Error("topic labeling requires at least one profile");
   const labels = new Set<string>();
-  for (const profile of profiles) {
+  return profiles.map((profile) => {
     const label = profile.label.trim();
+    const description = profile.description.trim();
     if (!label) throw new Error("topic profile label is empty");
     if (label === GENERAL_TOPIC) throw new Error(`topic profile label "${GENERAL_TOPIC}" is reserved`);
     if (labels.has(label)) throw new Error(`duplicate topic profile label "${label}"`);
-    if (!profile.description.trim()) throw new Error(`topic profile "${label}" has no description`);
+    if (!description) throw new Error(`topic profile "${label}" has no description`);
     labels.add(label);
-  }
+    return { label, description };
+  });
 }
 
 interface ProfileVector {
@@ -212,8 +214,8 @@ export async function labelTopicExchanges(request: TopicLabelingRequest): Promis
     return labels;
   }
 
-  validateProfiles(profiles);
-  const profileLabels = new Set(profiles.map((profile) => profile.label.trim()));
+  const snapshot = normalizedProfiles(profiles);
+  const profileLabels = new Set(snapshot.map((profile) => profile.label));
   const texts = new Map<number, string | null>();
   const uniqueTexts = new Set<string>();
   for (const exchange of exchanges) {
@@ -228,13 +230,13 @@ export async function labelTopicExchanges(request: TopicLabelingRequest): Promis
     assertDeadline(signal, deadlineAt);
     let rawProfiles: Array<Float32Array | null>;
     try {
-      rawProfiles = await provider.batchEmbed(profiles.map((profile) => profile.description), { signal, deadlineAt });
+      rawProfiles = await provider.batchEmbed(snapshot.map((profile) => profile.description), { signal, deadlineAt });
     } catch (err) {
       if (signal?.aborted) throw err;
       throw new Error(`topic profile embedding failed: ${boundedMessage(err)}`);
     }
-    const vectors = assertVectors(rawProfiles, profiles.length, "topic profile", signal, deadlineAt);
-    profileSnapshot = profiles.map((profile, index) => ({ profile, vector: vectors[index]! }));
+    const vectors = assertVectors(rawProfiles, snapshot.length, "topic profile", signal, deadlineAt);
+    profileSnapshot = snapshot.map((profile, index) => ({ profile, vector: vectors[index]! }));
   }
 
   const unique = [...uniqueTexts];
@@ -278,7 +280,7 @@ export async function labelTopicExchanges(request: TopicLabelingRequest): Promis
       for (const item of profileSnapshot) {
         scores.set(item.profile.label, cosineSimilarity(vector, item.vector));
       }
-      topic = chooseTopic(scores, profiles, running);
+      topic = chooseTopic(scores, snapshot, running);
     }
     labels.set(exchange.userMessageId, topic);
     runningBySession.set(exchange.sessionId, { topic, ts: exchange.userTs });
@@ -299,7 +301,8 @@ export function latestEpisodeTopicForSession(
   profiles: readonly TopicProfile[],
   gapMs = TOPIC_GAP_MS,
 ): string | null {
-  if (profiles.length === 0) return null;
+  const labels = new Set(profiles.map((profile) => profile.label.trim()).filter(Boolean));
+  if (labels.size === 0) return null;
   const row = db.prepare(
     `SELECT topic FROM short_term_memories
      WHERE user_id = ? AND end_ts <= ? AND end_ts >= ? AND json_valid(session_ids)
@@ -308,7 +311,7 @@ export function latestEpisodeTopicForSession(
      LIMIT 1`,
   ).get(userId, atTs, atTs - gapMs, sessionId) as { topic: string } | undefined;
   if (!row) return null;
-  return profiles.some((profile) => profile.label === row.topic) ? row.topic : null;
+  return labels.has(row.topic) ? row.topic : null;
 }
 
 function boundedMessage(err: unknown): string {

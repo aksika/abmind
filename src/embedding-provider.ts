@@ -96,7 +96,7 @@ export class OllamaProvider implements IEmbeddingProvider {
       try {
         vectors = await this.callBatch(chunk, options);
       } catch (err) {
-        if (!this.warnedOnce) {
+        if (!isAborted(options) && !this.warnedOnce) {
           logWarn(TAG, `ollama unavailable — Se disabled: ${err instanceof Error ? err.message : String(err)}`);
           this.warnedOnce = true;
         }
@@ -164,7 +164,7 @@ export class OpenAIProvider implements IEmbeddingProvider {
       try {
         out.push(...await this.callBatch(chunk, options));
       } catch (err) {
-        if (!this.warnedOnce) {
+        if (!isAborted(options) && !this.warnedOnce) {
           logWarn(TAG, `openai-compatible endpoint unavailable — Se disabled: ${maskErrorApiKey(err, this.apiKey)}`);
           this.warnedOnce = true;
         }

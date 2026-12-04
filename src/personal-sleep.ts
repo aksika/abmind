@@ -40,19 +40,27 @@ export type SleepExchangeDescriptor = {
   responseMessageIds: number[];
 };
 
-function excerptFor(db: Database.Database, owner: string, messageId: number): { excerpt: string; classification: number } | null {
+type ExcerptLookup =
+  | { kind: "ok"; excerpt: string; classification: number }
+  | { kind: "missing" }
+  | { kind: "error"; message: string };
+
+function excerptFor(db: Database.Database, owner: string, messageId: number): ExcerptLookup {
+  let row: { content: string } | undefined;
   try {
-    const row = db.prepare("SELECT content FROM messages WHERE id = ? AND user_id = ?").get(messageId, owner) as
+    row = db.prepare("SELECT content FROM messages WHERE id = ? AND user_id = ?").get(messageId, owner) as
       | { content: string }
       | undefined;
-    if (!row) return null;
-    // Sealed exact values never enter plaintext excerpts: messages are raw
-    // evidence, and class-3 exact values live only in sealed durable rows.
-    // Excerpts here are bounded source quotes for grounding, not secrets.
-    return { excerpt: row.content.slice(0, 500), classification: 1 };
-  } catch {
-    return null;
+  } catch (err) {
+    // A read fault is systemic, not one group's data problem. The caller must
+    // hold settlement instead of receipting the exchange as unpreservable.
+    return { kind: "error", message: err instanceof Error ? err.message : String(err) };
   }
+  if (!row) return { kind: "missing" };
+  // Sealed exact values never enter plaintext excerpts: messages are raw
+  // evidence, and class-3 exact values live only in sealed durable rows.
+  // Excerpts here are bounded source quotes for grounding, not secrets.
+  return { kind: "ok", excerpt: row.content.slice(0, 500), classification: 1 };
 }
 
 /**
@@ -91,12 +99,15 @@ export function groupSleepExchanges(
     const evidence: Array<{ messageId: number; excerpt: string; classification: number }> = [];
     let missingText: number | null = null;
     for (const mid of sourceIds) {
-      const ex = excerptFor(db, owner, mid);
-      if (!ex || !ex.excerpt.trim()) {
+      const source = excerptFor(db, owner, mid);
+      if (source.kind === "error") {
+        throw new Error(`episode evidence read failed for message ${mid}: ${source.message}`);
+      }
+      if (source.kind === "missing" || !source.excerpt.trim()) {
         missingText = mid;
         break;
       }
-      evidence.push({ messageId: mid, excerpt: ex.excerpt, classification: ex.classification });
+      evidence.push({ messageId: mid, excerpt: source.excerpt, classification: source.classification });
     }
     if (missingText !== null || evidence.length === 0) {
       opts?.onReject?.(

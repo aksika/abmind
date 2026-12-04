@@ -653,6 +653,29 @@ describe("M2 sleep seam — grouping and selective promotion", () => {
     expect(overlap.promoted).toBe(1);
     void a; void a2; void u2;
   });
+
+  it("treats a source-evidence read failure as systemic, not a poison group", async () => {
+    const store = new PrivateMemoryMutationStore(db, OWNER);
+    const t0 = 70_000;
+    insertMessage(OWNER, "s_A_db", "user", "the loop returns the same item", t0);
+    insertMessage(OWNER, "s_A_db", "assistant", "noted", t0 + 1000);
+    const originalPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      if (sql.startsWith("SELECT content FROM messages WHERE id")) throw new Error("read failed");
+      return originalPrepare(sql);
+    }) as typeof db.prepare;
+    try {
+      await expect(settleSleepProposals(db, store, {
+        embeddingEnabled: false,
+        owner: OWNER, actorId: "sleep:test", memoryDir: tmpDir, runId: "db-failure-1", step: "native",
+        watermarkTs: 0, coveredThroughTs: t0 + 1000, proposals: [],
+      })).rejects.toThrow("episode evidence read failed for message");
+      const episodes = db.prepare("SELECT COUNT(*) AS c FROM short_term_memories").get() as { c: number };
+      expect(episodes.c).toBe(0);
+    } finally {
+      db.prepare = originalPrepare;
+    }
+  });
 });
 
 describe("A9 — operational domain untouched", () => {
