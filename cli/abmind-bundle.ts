@@ -30,6 +30,7 @@ await runCliRaw(import.meta.url, {
 Prints the session bundle (SOUL, memory tools, profile, notes, core facts) from
 the running abmind daemon. Start the daemon with \`abmind start\` if needed.`,
   flags: FLAGS,
+  errorOutput: "stderr",
   handler: async () => {
     let client: AbmindClient | undefined;
     try {

@@ -26,6 +26,7 @@ Prints the current wake-up context (current time, flashback) for the primary
 user from the running abmind daemon, with the body capped at max-chars
 (default 5000). Start the daemon with \`abmind start\` if needed.`,
   flags: FLAGS,
+  errorOutput: "stderr",
   handler: async ({ args }) => {
     const maxChars = args["max-chars"] !== undefined ? Number(args["max-chars"]) : 5000;
     let client: AbmindClient | undefined;

@@ -211,6 +211,13 @@ describe("daemon-backed context CLI (#1978)", () => {
     expect(body).not.toContain(MARK.flashback);
   });
 
+  it("keeps stdout empty for a malformed --max-chars value", async () => {
+    const result = await runCli(["wake-up", "--max-chars", "nope"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("requires a number");
+  });
+
   it("fails the absent-socket path without initializing a CLI memory directory", async () => {
     const freshHome = join(root, "fresh-home");
     mkdirSync(freshHome, { recursive: true });
