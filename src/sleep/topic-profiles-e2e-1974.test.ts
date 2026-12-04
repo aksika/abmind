@@ -353,6 +353,7 @@ describe("#1974 A3/A4: disabled and text-less passes stay provider-free", () => 
       const created = episodes(db);
       expect(created.some((episode) => episode.topic === "coding")).toBe(true);
       expect(readReceipts(env.memoryDir, result.runId).some((receipt) => receipt.op === "group" && receipt.disposition === "rejected")).toBe(true);
+      expect(watermark(db)).toBeGreaterThan(0);
 
       // A fresh pass whose only turn is attachment-only makes no request.
       const second = await setupTestEnv({ seedMessages: 0, embeddingEnabled: true, embeddingUrl: fixture.url });
@@ -375,6 +376,30 @@ describe("#1974 A3/A4: disabled and text-less passes stay provider-free", () => 
 });
 
 describe("#1974 A5/A6: failures hold, recovery groups once, cancellation aborts in flight", () => {
+  it("native returns a settlement failure and holds the watermark when labeling fails", async () => {
+    const fixture = await createEmbeddingFixture();
+    const env = await setupTestEnv({ seedMessages: 0, embeddingEnabled: true, embeddingUrl: fixture.url });
+    try {
+      const db = getMemoryDb(env.memory)!;
+      const now = Date.now();
+      seedExchange(db, "master:telegram", now - 120_000, "the loop returns the same item on every pass", "noted");
+      fixture.mode = "fail";
+      const file = join(mkdtempSync(join(tmpdir(), "native-1974-fail-")), "native.json");
+      writeFileSync(file, JSON.stringify({
+        daily: "A failed labeling pass.",
+        memories: [{ content_en: "the loop returns the same item on every pass", memory_type: "fact" }],
+        coverage: { throughTs: now - 119_500, messageCount: 2, scopes: ["A"] },
+      }));
+      const result = await runNativeApply({ filePath: file, memoryConfig: env.memoryConfig, dryRun: false });
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("Native settlement failed");
+      expect(episodes(db)).toHaveLength(0);
+      expect(watermark(db)).toBe(0);
+    } finally {
+      env.cleanup();
+    }
+  }, 60_000);
+
   it("a profile failure creates no episodes or watermark, and recovery groups once", async () => {
     const fixture = await createEmbeddingFixture();
     const env = await setupTestEnv({ seedMessages: 0, embeddingEnabled: true, embeddingUrl: fixture.url });
