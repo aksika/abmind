@@ -13,7 +13,6 @@ import {
   readFileSync,
   readdirSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import type Database from "better-sqlite3";
@@ -89,7 +88,6 @@ import type {
   WikiWriteResult,
 } from "./types.js";
 
-const TAG = "wiki-store";
 const SCHEMA_FILE = "schema.md";
 const INDEX_FILE = "index.md";
 const PENDING_DIR = "operations";
@@ -252,18 +250,20 @@ function logTemplate(meta: WikiTopicMeta): string {
 
 function normalizeTitle(title: string): string {
   const trimmed = title.trim();
-  if (trimmed.length === 0 || trimmed.length > WIKI_MAX_TOPIC_TITLE_CHARS || !controlFree(trimmed) || trimmed.includes("\n")) {
+  if (trimmed.length === 0 || trimmed.length > WIKI_MAX_TOPIC_TITLE_CHARS || !controlFree(trimmed) || /[\r\n]/u.test(trimmed)) {
     throw new WikiStoreError("invalid", `topic title must be 1-${WIKI_MAX_TOPIC_TITLE_CHARS} characters on one line`);
   }
+  if (redactSecrets(trimmed) !== trimmed) throw new WikiStoreError("invalid", "topic title contains restricted text");
   return trimmed;
 }
 
 function normalizeProfile(profile: string | undefined): string | null {
   if (profile === undefined) return null;
   const trimmed = profile.trim();
-  if (trimmed.length === 0 || trimmed.length > WIKI_MAX_PROFILE_CHARS || !controlFree(trimmed) || trimmed.includes("\n")) {
+  if (trimmed.length === 0 || trimmed.length > WIKI_MAX_PROFILE_CHARS || !controlFree(trimmed) || /[\r\n]/u.test(trimmed)) {
     throw new WikiStoreError("invalid", `profile must be 1-${WIKI_MAX_PROFILE_CHARS} characters on one line`);
   }
+  if (redactSecrets(trimmed) !== trimmed) throw new WikiStoreError("invalid", "topic profile contains restricted text");
   return trimmed;
 }
 
@@ -978,18 +978,28 @@ export class WikiStore {
           continue;
         }
         const resolved = resolveTopicFile(this.topicsDir, meta.topic, change.page);
+        if (this.currentVersion(meta, change.page) !== change.expectedVersion) {
+          return this.conflict(operation, change.page, "page changed before publication");
+        }
         versions[change.page] = atomicWriteWikiFile(resolved.path, change.content);
         change.writtenVersion = versions[change.page];
       }
       for (const removal of operation.removals) {
         if (removal.removed === true) continue;
         const resolved = resolveTopicFile(this.topicsDir, meta.topic, removal.page);
+        if (this.currentVersion(meta, removal.page) !== removal.expectedVersion) {
+          return this.conflict(operation, removal.page, "page changed before removal");
+        }
         removeWikiFile(resolved.path);
         removal.removed = true;
       }
       if (source !== null) {
         const resolved = resolveTopicFile(this.topicsDir, meta.topic, `raw/${source.filename}`, { allowRaw: true });
-        if (!existsSync(resolved.path)) atomicWriteWikiFile(resolved.path, source.content);
+        if (!existsSync(resolved.path)) {
+          atomicWriteWikiFile(resolved.path, source.content);
+        } else if (hashWikiContent(readTopicFile(resolved.path)) !== hashWikiContent(source.content)) {
+          return this.conflict(operation, `raw/${source.filename}`, "source changed before publication");
+        }
       }
     } catch (err) {
       operation.status = "incomplete";

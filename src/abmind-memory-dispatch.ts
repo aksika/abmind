@@ -512,6 +512,9 @@ function requireWikiIdentity(
   if (opts?.localOnly === true && (context.authenticatedBy !== "local_peer" || context.role !== "local_user")) {
     throw new PrivateMutationError(errorBodyV1("unauthorized", "This wiki method is local-owner only", "pre_dispatch"));
   }
+  if (opts?.localOnly === true && identity.origin !== "owner_cli") {
+    throw new PrivateMutationError(errorBodyV1("unauthorized", "This wiki method requires the owner CLI", "pre_dispatch"));
+  }
   if (opts?.write === true && identity.origin !== "main" && identity.origin !== "interactive"
     && (identity.origin !== "owner_cli" || context.authenticatedBy !== "local_peer" || context.role !== "local_user")) {
     throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki mutations require a main owner context", "pre_dispatch"));

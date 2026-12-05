@@ -190,7 +190,7 @@ export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
     parameters: parametersFromDefinition(definition),
     output: TEXT_OUTPUT,
     async execute(args, exec) {
-      const { identity } = deps.runtime.identityFor(requireAgent(exec));
+      const { identity, turnKind } = deps.runtime.identityFor(requireAgent(exec));
       const client = await requireClient(deps);
       switch (definition.name) {
         case "memory_recall":
@@ -202,7 +202,7 @@ export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
         case "secret_find":
           return JSON.stringify(unwrap(await handleSecretFindTool(args, { client, identity }, deps.secretStore)), null, 2);
         case "wiki_declare":
-          return JSON.stringify(unwrap(await handleWikiDeclareTool(args, { client, identity })), null, 2);
+          return JSON.stringify(unwrap(await handleWikiDeclareTool(args, { client, identity, turnKind })), null, 2);
         case "wiki_read": {
           const read = unwrap(await handleWikiReadTool(args, { client, identity }));
           return `[wiki ${read.topic}/${read.page} version ${read.version}]\n${read.incomplete ? "[wiki operation incomplete]\n" : ""}\n${read.content}${read.citations.length > 0 ? `\n\n[citations: ${read.citations.map((citation) => `${citation.ref}=${citation.status}`).join("; ")}]` : ""}`;
@@ -210,7 +210,7 @@ export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
         case "wiki_search":
           return JSON.stringify(unwrap(await handleWikiSearchTool(args, { client, identity })), null, 2);
         case "wiki_write":
-          return JSON.stringify(unwrap(await handleWikiWriteTool(args, { client, identity })), null, 2);
+          return JSON.stringify(unwrap(await handleWikiWriteTool(args, { client, identity, turnKind })), null, 2);
       }
     },
   }));

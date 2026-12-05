@@ -11,6 +11,8 @@ import {
   handleMemoryRecallTool,
   handleMemoryStoreTool,
   handleSecretFindTool,
+  handleWikiDeclareTool,
+  handleWikiWriteTool,
   resolveSealedSecretHandle,
   secretHandleEnvironmentVariable,
 } from "./shared-tools.js";
@@ -64,6 +66,20 @@ function fakeClient(localTrust = true): {
 }
 
 describe("#1968 shared tools", () => {
+  it("keeps scheduled and synthetic turns out of wiki mutations", async () => {
+    const { client } = fakeClient();
+    const declare = vi.fn();
+    const write = vi.fn();
+    Object.assign(client, { wiki: { declare, write } });
+    for (const turnKind of ["scheduled", "synthetic"] as const) {
+      const context = { client, identity: identity(), turnKind };
+      expect(await handleWikiDeclareTool({ title: "Coastal research" }, context)).toMatchObject({ code: "unauthorized" });
+      expect(await handleWikiWriteTool({ topic: "coastal-research", changes: [{ page: "pages/route.md", content: "Research" }] }, context))
+        .toMatchObject({ code: "unauthorized" });
+    }
+    expect(declare).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
   it("memory_recall is an explicit owned recall", async () => {
     const { client, recall } = fakeClient();
     const result = await handleMemoryRecallTool({ keywords: ["deploy", "pipeline"] }, { client, identity: identity() });

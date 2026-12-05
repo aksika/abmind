@@ -340,6 +340,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
         if (state === undefined || !state.memory || !state.turnMemory) return null;
         return identityFor(state, state.turn, state.origin);
       },
+      turnKind: (): TurnKind | undefined => [...states.values()].at(-1)?.turnKind,
       secretStore,
       ...(options.onRecallDelivered !== undefined ? { onRecallDelivered: options.onRecallDelivered } : {}),
     };

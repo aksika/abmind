@@ -31,7 +31,7 @@ import {
 import { OWNED_PROFILE_BOUNDS, OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
 import type { OwnedRecallPacket, OwnedRecallProfile } from "../owned-recall-contract.js";
 import type { SealedSecretRefV1 } from "../sealed-secret-service.js";
-import type { ExecutionIdentity } from "./types.js";
+import type { ExecutionIdentity, TurnKind } from "./types.js";
 import type {
   WikiDeclareResult, WikiIdentity, WikiPendingResult, WikiReadResult,
   WikiSearchResult, WikiWriteResult,
@@ -57,6 +57,7 @@ export interface SharedToolDefinition {
 export interface SharedToolContext {
   readonly client: AbmindClient;
   readonly identity: ExecutionIdentity;
+  readonly turnKind?: TurnKind;
 }
 
 export type SharedToolErrorCode = "unauthorized" | "validation_error" | "unavailable" | "not_found";
@@ -535,6 +536,9 @@ export async function handleWikiDeclareTool(
   input: Record<string, unknown>,
   context: SharedToolContext,
 ): Promise<SharedToolResult<WikiDeclareResult>> {
+  if (!isMainOrigin(context.identity) || (context.turnKind !== undefined && context.turnKind !== "user")) {
+    return error("unauthorized", "wiki mutations require an interactive owner turn");
+  }
   const title = stringField(input, "title", 120);
   if (title === null) return error("validation_error", "title must be a non-empty string within 120 chars");
   const profile = input["profile"] === undefined ? undefined : stringField(input, "profile", 400);
@@ -600,6 +604,9 @@ export async function handleWikiWriteTool(
   input: Record<string, unknown>,
   context: SharedToolContext,
 ): Promise<SharedToolResult<WikiWriteResult>> {
+  if (!isMainOrigin(context.identity) || (context.turnKind !== undefined && context.turnKind !== "user")) {
+    return error("unauthorized", "wiki mutations require an interactive owner turn");
+  }
   const topic = stringField(input, "topic", 64);
   if (topic === null) return error("validation_error", "topic must be a non-empty string within 64 chars");
   const operationId = input["operationId"] === undefined ? undefined : stringField(input, "operationId", 128);

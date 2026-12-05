@@ -7,7 +7,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import type { AbmindClient } from "../src/abmind-client.js";
-import type { ExecutionIdentity } from "../src/host-integration/types.js";
+import type { ExecutionIdentity, TurnKind } from "../src/host-integration/types.js";
 import type { SecretHandleStore } from "../src/host-integration/shared-tools.js";
 import {
   SHARED_TOOL_DEFINITIONS,
@@ -24,6 +24,7 @@ import {
 export interface SharedToolAccess {
   client(): AbmindClient | null;
   identity(): ExecutionIdentity | null;
+  turnKind?(): TurnKind | undefined;
   secretStore: SecretHandleStore;
   onRecallDelivered?(packet: import("../src/owned-recall-contract.js").OwnedRecallPacket): void;
 }
@@ -81,7 +82,7 @@ export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess):
             break;
           }
           case "wiki_declare": {
-            const result = await handleWikiDeclareTool(params, { client, identity });
+            const result = await handleWikiDeclareTool(params, { client, identity, turnKind: access.turnKind?.() });
             text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
             break;
           }
@@ -98,7 +99,7 @@ export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess):
             break;
           }
           case "wiki_write": {
-            const result = await handleWikiWriteTool(params, { client, identity });
+            const result = await handleWikiWriteTool(params, { client, identity, turnKind: access.turnKind?.() });
             text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
             break;
           }

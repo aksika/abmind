@@ -127,11 +127,16 @@ export class BundleRuntime {
   }
 
   /** Policy and identity of a tool call in `agent`'s current turn. */
-  identityFor(agent: Agent): { policy: SessionPolicy; identity: ExecutionIdentity } {
+  identityFor(agent: Agent): { policy: SessionPolicy; identity: ExecutionIdentity; turnKind?: TurnText["kind"] } {
     const policy = this.policyFor(agent);
     const turn = turnOf(agent);
-    const scheduled = this.sessions.get(agent.session.id)?.scheduledTurn === turn;
-    return { policy, identity: this.identity(agent, policy, turn, originForTurn(policy, scheduled)) };
+    const runtime = this.sessions.get(agent.session.id);
+    const scheduled = runtime?.scheduledTurn === turn;
+    return {
+      policy,
+      identity: this.identity(agent, policy, turn, originForTurn(policy, scheduled)),
+      turnKind: runtime?.turns.get(turn)?.kind,
+    };
   }
 
   /** Identity of an operator command: the owner acting outside any model turn. */
