@@ -44,6 +44,7 @@ function seedDurable(db: Database.Database, id: number, opts: {
   keywords?: string[];
   provenance?: Record<string, unknown>;
   createdAt?: number;
+  scope?: string;
 }): void {
   const now = opts.createdAt ?? Date.now();
   db.prepare(
@@ -51,10 +52,11 @@ function seedDurable(db: Database.Database, id: number, opts: {
        (id, user_id, memory_type, content, authority, applicability_scope, provenance, evidence,
         classification, encrypted, sealed_format_version, valid_from, valid_to, revision, semantic_revision,
         topic, keywords, confidence, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, '{"scope":"general"}', ?, '[]',
+     VALUES (?, ?, ?, ?, ?, ?, ?, '[]',
         1, 0, 0, '2020-01-01', NULL, 1, 1, ?, ?, ?, ?, ?)`,
   ).run(
     id, OWNER, opts.memoryType ?? "fact", opts.content, opts.authority ?? "user_statement",
+    opts.scope ?? '{"scope":"general"}',
     JSON.stringify(opts.provenance ?? {}),
     opts.topic ?? "general",
     opts.keywords ? JSON.stringify(opts.keywords) : null,
@@ -103,14 +105,14 @@ describe("#1820 learning proposals", () => {
   it("links an explicit owner change and leaves no validity gap", async () => {
     const db = baseDb();
     seedDurable(db, 41, { content: "The user works at Beta", topic: "work" });
+    db.prepare("UPDATE long_term_memories SET valid_from = '2024-06-01' WHERE id = 40").run();
     const snapshot = makeSnapshot([30, 40, 41]);
     const result = await apply(db, snapshot, `CHANGE old=30 new=40 evidence=msg=${USER_CHANGE}`);
     expect(result.receipts[0]).toMatchObject({ op: "change", disposition: "accepted" });
     const old = db.prepare("SELECT valid_to, superseded_by_id, revision FROM long_term_memories WHERE id = 30").get() as {
       valid_to: string; superseded_by_id: number; revision: number;
     };
-    const replacement = db.prepare("SELECT valid_from FROM long_term_memories WHERE id = 40").get() as { valid_from: string };
-    expect(old.valid_to).toBe(replacement.valid_from);
+    expect(old.valid_to).toBe("2024-06-01");
     expect(old.superseded_by_id).toBe(40);
     expect(old.revision).toBe(1);
     db.close();
@@ -159,6 +161,16 @@ describe("#1820 learning proposals", () => {
     };
     expect(drop.superseded_by_id).toBe(50);
     expect(drop.valid_to).not.toBeNull();
+    db.close();
+  });
+
+  it("refuses a merge that raced a revision", async () => {
+    const db = baseDb();
+    const snapshot = makeSnapshot([50, 51]);
+    db.prepare("UPDATE long_term_memories SET revision = 2 WHERE id = 51").run();
+    const result = await apply(db, snapshot, "MERGE keep=50 drop=51");
+    expect(result.receipts[0]).toMatchObject({ disposition: "rejected" });
+    expect((db.prepare("SELECT superseded_by_id FROM long_term_memories WHERE id = 51").get() as { superseded_by_id: number | null }).superseded_by_id).toBeNull();
     db.close();
   });
 
@@ -221,6 +233,33 @@ describe("#1820 learning proposals", () => {
       memoryDir: null, embeddingProvider: null,
     });
     expect(recalled.items.some((item) => item.excerpt.includes("The tabs lesson worked"))).toBe(true);
+    db.close();
+  });
+
+  it("keeps a work-scoped lesson outcome out of general recall", async () => {
+    const db = baseDb();
+    seedDurable(db, 91, {
+      content: "Use the tabs checklist on work deployments",
+      memoryType: "lesson",
+      topic: "coding",
+      scope: '{"scope":"work"}',
+    });
+    const snapshot = makeSnapshot([91]);
+    const applied = await apply(db, snapshot,
+      `OUTCOME memory=91 result=success evidence=msg=${USER_OUTCOME} text="The tabs checklist worked at work"`);
+    expect(applied.receipts[0]).toMatchObject({ disposition: "accepted" });
+    const built = buildRecallProjection(db, OWNER, { verifiedBackup: true });
+    expect(built.ok).toBe(true);
+    const request = {
+      db, owner: OWNER, profile: "recall_normal" as const,
+      anchorText: "coding tabs checklist", keywords: ["coding", "tabs"], contextTerms: [],
+      generation: built.generation!, maxItems: 10, deadlineAt: Date.now() + 5000,
+      memoryDir: null, embeddingProvider: null,
+    };
+    const general = await runOwnedPipeline({ ...request, filters: { scope: "general" } });
+    expect(general.items.some((item) => item.excerpt.includes("The tabs checklist worked at work"))).toBe(false);
+    const work = await runOwnedPipeline({ ...request, filters: { scope: "work" } });
+    expect(work.items.some((item) => item.excerpt.includes("The tabs checklist worked at work"))).toBe(true);
     db.close();
   });
 

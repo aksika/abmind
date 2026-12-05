@@ -15,6 +15,8 @@ import { buildRecallProjection, getProjectionState } from "./recall-projection-b
 import { runOwnedPipeline } from "./owned-pipeline.js";
 import type { OwnedPipelineRequest } from "./owned-pipeline.js";
 import { durableStrength, listForgetCandidates } from "./personal-strength.js";
+import { SleepDataAccess } from "./sleep-data-access.js";
+import { loadLearningCandidates } from "./sleep/learning-candidates.js";
 import { inspectLegacyBackfill, applyLegacyBackfill } from "./personal-backfill.js";
 
 const OWNER = "learning-owner";
@@ -169,6 +171,18 @@ describe("topic indexing and ranking", () => {
     expect(order.indexOf(cited)).toBeGreaterThanOrEqual(0);
     expect(order.indexOf(quiet)).toBeGreaterThanOrEqual(0);
     expect(order.indexOf(cited)).toBeLessThan(order.indexOf(quiet));
+  });
+});
+
+describe("learning candidates", () => {
+  it("offers an unrecent goal when a new owner message matches its topic", () => {
+    const id = seed("Ship the harbor release", { memoryType: "goal", topic: "release" });
+    db.prepare(
+      "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, 's1', 'user', 'The release shipped yesterday', ?)",
+    ).run(OWNER, Date.now());
+    const candidates = loadLearningCandidates(db, new SleepDataAccess(db, OWNER), OWNER, 0, 0);
+    expect(candidates.outcomeSection).toContain(`[id=${id}]`);
+    expect(candidates.shownIds).toContain(id);
   });
 });
 

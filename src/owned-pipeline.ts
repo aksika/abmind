@@ -146,6 +146,8 @@ interface StageCandidate {
   rationale: string;
   /** #1820 bounded ranking multiplier inside the anchor tier. */
   learningBoost?: number;
+  /** #1820 explicit topic/scope mismatch; excluded after floor handling. */
+  filteredOut?: boolean;
 }
 
 function stopped(req: OwnedPipelineRequest): boolean {
@@ -207,9 +209,13 @@ function docFilterSql(req: OwnedPipelineRequest): { join: string; where: string;
     conds.push("(d.layer = 'durable' AND ltm.topic = ?)");
     params.push(f.topic.trim().toLowerCase());
   }
-  if (f.scope !== undefined && f.scope !== "general") {
-    conds.push("(d.scope = ? OR d.scope = '{\"scope\":\"general\"}')");
-    params.push(JSON.stringify({ scope: f.scope }));
+  if (f.scope !== undefined) {
+    if (f.scope === "general") {
+      conds.push("(d.scope = '{\"scope\":\"general\"}')");
+    } else {
+      conds.push("(d.scope = ? OR d.scope = '{\"scope\":\"general\"}')");
+      params.push(JSON.stringify({ scope: f.scope }));
+    }
   }
   if (f.timeStart !== undefined) {
     conds.push("((d.layer = 'durable' AND ltm.created_at >= ?) OR (d.layer = 'episode' AND stm.start_ts >= ?))");
@@ -717,6 +723,29 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
     if (c.ranks.context !== undefined) relevance += CONTEXT_RANK_WEIGHT * rrfTerm(c.ranks.context);
     if (relevance === 0) relevance = 0.01;
     c.score = relevance;
+    // Explicit topic/scope filters are hard candidate constraints. Applied
+    // here as well as in the probe SQL so signature/embedding stages cannot
+    // widen a filtered lookup beyond its requested claim set.
+    if (req.filters.topic !== undefined) {
+      if (c.kind === "graph") {
+        c.filteredOut = true;
+      } else if (c.kind === "db" && c.layer === "durable") {
+        const topic = stats?.topic?.trim().toLowerCase() ?? null;
+        if (topic !== req.filters.topic.trim().toLowerCase()) c.filteredOut = true;
+      }
+    }
+    if (req.filters.scope !== undefined) {
+      if (c.kind === "graph") {
+        c.filteredOut = true;
+      } else if (c.kind === "db" && c.layer === "durable") {
+        const scope = req.filters.scope === "general" ? '{"scope":"general"}' : JSON.stringify({ scope: req.filters.scope });
+        if (req.filters.scope === "general") {
+          if (c.scope !== scope) c.filteredOut = true;
+        } else if (c.scope !== scope && c.scope !== '{"scope":"general"}') {
+          c.filteredOut = true;
+        }
+      }
+    }
     c.learningBoost = learningBoost(c, stats, now);
   }
   const hasSfRank = (c: StageCandidate): boolean =>
@@ -729,6 +758,17 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
       c.score = STRONG_FLOOR * CONTEXT_RANK_WEIGHT;
     }
     if (c.score > 0) c.score *= c.learningBoost ?? 1;
+  }
+  // Explicit topic/scope filters are hard constraints: hard-filtered
+  // candidates can never be re-admitted by a strong-anchor floor.
+  let explicitFiltered = 0;
+  for (const c of fused) {
+    if (!c.filteredOut) continue;
+    c.score = -1;
+    explicitFiltered++;
+  }
+  if (explicitFiltered > 0) {
+    omissionReasons.push(`filtered: ${explicitFiltered} candidate(s) outside the requested topic/scope`);
   }
   // #1820 B2: the fade gate is part of fast admission only. Normal/full keep
   // faded durables at a lower rank; nothing is deleted.
