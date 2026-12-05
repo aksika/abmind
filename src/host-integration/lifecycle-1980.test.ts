@@ -189,6 +189,24 @@ describe("#1980 lifecycle corrections and reactions", () => {
     expect(JSON.parse(row.emotion_tags)).toEqual(["joy", "love"]);
   });
 
+  it("keeps a correction and a later reaction without a second revision", async () => {
+    const { id, ref } = await store("User prefers tabs");
+    lifecycle.correct({ identity: identity(), ref, action: "correct", text: "User prefers spaces" });
+    lifecycle.completeTurn({
+      identity: identity(),
+      turn: { kind: "user" },
+      user: { content: "No, I use spaces" },
+      assistant: { content: "Noted" },
+    });
+    const correctedRef = `db:durable:${id}:${PRINCIPAL}:2`;
+    const reacted = lifecycle.react({ identity: identity(), emojis: ["❤️"], supportRefs: [correctedRef] });
+    expect(reacted).toMatchObject({ status: "applied", applied: 1 });
+    const row = getMemoryDb(mm)!.prepare(
+      "SELECT content, revision, emotion_score, topic FROM long_term_memories WHERE id = ?",
+    ).get(id) as { content: string; revision: number; emotion_score: number; topic: string };
+    expect(row).toMatchObject({ content: "User prefers spaces", revision: 2, emotion_score: 5, topic: "coding" });
+  });
+
   it("clamps reaction deltas and adds each tag once", async () => {
     const { id, ref } = await store("User enjoys pairing sessions");
     const first = lifecycle.react({ identity: identity(), emojis: ["❤️"], supportRefs: [ref] });
