@@ -103,6 +103,7 @@ export interface ServiceDispatchDeps {
   sessionState: HostSessionStateStore;
   operational: OperationalMemoryApi | null;
   sleepCoordinator: SleepCoordinator | null;
+  onDurableCorrection: () => void;
   onRecallVectorRequest: AbmindServiceConfig["onRecallVectorRequest"];
   serviceInfo: () => ServiceInfo;
 }
@@ -212,11 +213,7 @@ export class AbmindService {
       && DURABLE_STORE_METHODS.has(method)
       && durableStoreCommitted(response.result)
     ) {
-      try {
-        this.onDurableStoreSettled_?.();
-      } catch {
-        // Maintenance scheduling is never part of the store contract.
-      }
+      this.scheduleDurableVectorUpkeep();
     }
     return response;
   }
@@ -511,6 +508,7 @@ export class AbmindService {
       sessionState: this.sessionState,
       operational: this.operational,
       sleepCoordinator: this.sleepCoordinator,
+      onDurableCorrection: () => this.scheduleDurableVectorUpkeep(),
       onRecallVectorRequest: this.onRecallVectorRequest_,
       serviceInfo: () => this.serviceInfo(),
     };
@@ -521,6 +519,14 @@ export class AbmindService {
       ) => Promise<AbmindMethodMap[M]["output"]> | AbmindMethodMap[M]["output"];
     } = { ...MEMORY_HANDLERS, ...OPS_HANDLERS };
     return await table[method](deps, payload);
+  }
+
+  private scheduleDurableVectorUpkeep(): void {
+    try {
+      this.onDurableStoreSettled_?.();
+    } catch {
+      // Maintenance scheduling is never part of a durable write's outcome.
+    }
   }
 
   /** Point-in-time snapshot for the system handlers (plain data, no manager). */

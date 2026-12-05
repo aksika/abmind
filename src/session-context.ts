@@ -9,6 +9,7 @@ import { getMemoryDb } from "./memory-manager.js";
 import { requirePersonalRoute } from "./personal-readiness.js";
 import { isMemoryTestMode } from "./core-composition.js";
 import { loadActiveTrends, loadSessionTone, renderToneLine } from "./personal-emotion.js";
+import { PERSONAL_EXTRACTION_SQL } from "./sleep/session-classification.js";
 import type { CoreParts } from "./core-composition.js";
 
 export const SESSION_HISTORY_MIN_PAIRS = 8;
@@ -95,18 +96,30 @@ export function buildSessionStartContext(memory: MemoryManager, userId: string, 
   const weeklies = skipDailies ? [] : loadConsolidationFiles(join(memDir, "weekly"), ownerFilter);
   const quarterlies = skipDailies ? [] : loadConsolidationFiles(join(memDir, "quarterly"), ownerFilter);
 
-  // #1820 B8/B9: the prior session window is the recent-pair span. Tone and
-  // active topic arcs are deterministic reads, never model calls.
+  // The history block can span conversations. Emotional context uses the
+  // most recent personal conversation's own time window.
   let toneLine: string | null = null;
   let trendLine: string | null = null;
   if (db && pairs.length > 0) {
-    const windowStart = pairs[0]!.user.timestamp;
-    const lastPair = pairs[pairs.length - 1]!;
-    const windowEnd = lastPair.assistant?.timestamp ?? lastPair.user.timestamp;
-    toneLine = renderToneLine(loadSessionTone(db, userId, windowStart, windowEnd));
-    const trends = loadActiveTrends(db, userId, windowStart, windowEnd, 3);
-    if (trends.length > 0) {
-      trendLine = `[Emotional trends: ${trends.map((trend) => `${trend.topic} ${trend.direction}`).join("; ")}]`;
+    try {
+      const window = db.prepare(
+        `SELECT MIN(timestamp) AS start, MAX(timestamp) AS end FROM messages
+         WHERE user_id = ? AND role IN ('user', 'assistant') AND ${PERSONAL_EXTRACTION_SQL}
+           AND session_id = (
+             SELECT session_id FROM messages WHERE user_id = ? AND role = 'user'
+               AND ${PERSONAL_EXTRACTION_SQL} AND instr(session_id, ':precompress:') = 0
+             ORDER BY timestamp DESC, id DESC LIMIT 1
+           )`,
+      ).get(userId, userId) as { start: number | null; end: number | null };
+      if (window.start !== null && window.end !== null) {
+        toneLine = renderToneLine(loadSessionTone(db, userId, window.start, window.end));
+        const trends = loadActiveTrends(db, userId, window.start, window.end, 3);
+        if (trends.length > 0) {
+          trendLine = `[Emotional trends: ${trends.map((trend) => `${trend.topic} ${trend.direction}`).join("; ")}]`;
+        }
+      }
+    } catch (err) {
+      logWarn("session-context", `emotional context unavailable: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

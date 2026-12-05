@@ -13,6 +13,7 @@ import { atomicWriteSync } from "./atomic-write.js";
 import { buildArc } from "./emotion-arc.js";
 import { durableForgetSuppression } from "./personal-forget.js";
 import { decodeStringList, parseEmotionScore } from "./personal-metadata.js";
+import { redactSecrets } from "./redact-secrets.js";
 
 const DAY_MS = 86_400_000;
 const PROFILE_MARKER = "## Emotional Patterns (auto-generated)";
@@ -22,11 +23,11 @@ type EmotionRow = {
   emotion_score: number | null; content: string; created_at: number;
 };
 
-function eligibleSql(alias = ""): string {
-  const p = alias ? `${alias}.` : "";
-  return `${p}user_id = ? AND ${p}superseded_by_id IS NULL AND ${p}classification < 3
-    AND ${p}encrypted = 0 AND (${p}valid_to IS NULL OR ${p}valid_to > date('now','localtime'))`;
-}
+const ELIGIBLE = `user_id = ? AND superseded_by_id IS NULL AND encrypted = 0
+  AND (valid_from IS NULL OR valid_from <= date('now','localtime'))
+  AND (valid_to IS NULL OR valid_to > date('now','localtime'))`;
+const GENERAL_SCOPE = `applicability_scope IN ('{"scope":"general"}', '{}')`;
+const GENERAL_CONTEXT = `${ELIGIBLE} AND classification <= 2 AND ${GENERAL_SCOPE}`;
 
 function tagsOf(row: { emotion_tags: string | null }): string[] {
   return decodeStringList(row.emotion_tags).map((tag) => tag.trim().toLowerCase()).filter(Boolean);
@@ -44,17 +45,26 @@ function forgetSuppression(
 }
 
 /** One topic's direction over its latest 20 tagged, eligible durables. */
-export function durableTrend(db: Database.Database, owner: string, topic: string | null, limit = 20): string | null {
+export function durableTrend(
+  db: Database.Database,
+  owner: string,
+  topic: string | null,
+  visibility: { scope?: string; classificationCeiling?: number } = {},
+): string | null {
   const normalized = topic?.trim().toLowerCase();
   if (!normalized) return null;
   try {
     const rows = db.prepare(
       `SELECT id, emotion_tags, created_at FROM (
          SELECT id, emotion_tags, created_at FROM long_term_memories
-         WHERE ${eligibleSql()} AND topic = ? AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
-         ORDER BY created_at DESC, id DESC LIMIT ?
-       ) ORDER BY created_at ASC`,
-    ).all(owner, normalized, Math.max(1, Math.min(limit, 20))) as Array<{ id: number; emotion_tags: string; created_at: number }>;
+         WHERE ${ELIGIBLE} AND classification <= ? AND (${GENERAL_SCOPE} OR applicability_scope = ?)
+           AND topic = ? AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
+         ORDER BY created_at DESC, id DESC LIMIT 20
+       ) ORDER BY created_at ASC, id ASC`,
+    ).all(owner, Math.min(visibility.classificationCeiling ?? 2, 2),
+      JSON.stringify({ scope: visibility.scope ?? "general" }), normalized) as Array<{
+      id: number; emotion_tags: string; created_at: number;
+    }>;
     const forgotten = forgetSuppression(db, owner);
     if (forgotten.all) return null;
     const visible = rows.filter((row) => !forgotten.ids.has(row.id));
@@ -70,6 +80,17 @@ export interface SessionTone {
   readonly contexts: string[];
 }
 
+/** A session window matches a durable created in it or recalled in it. The
+ * newest recall alone is not enough: a later recall outside the window must
+ * not hide an earlier one inside it. */
+const RECALLED_IN_WINDOW = `EXISTS (
+  SELECT 1 FROM json_each(
+    CASE WHEN json_valid(recall_timestamps) AND json_type(recall_timestamps) = 'array'
+      THEN recall_timestamps ELSE '[]' END
+  ) AS recalled
+  WHERE recalled.value >= ? AND recalled.value <= ?
+)`;
+
 /** Top tone tags and up to two contexts from the prior session window. */
 export function loadSessionTone(
   db: Database.Database,
@@ -81,11 +102,12 @@ export function loadSessionTone(
   try {
     const rows = db.prepare(
       `SELECT id, emotion_tags, emotion_context FROM long_term_memories
-       WHERE ${eligibleSql()}
-         AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?))
+       WHERE ${GENERAL_CONTEXT}
+         AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?)
+           OR ${RECALLED_IN_WINDOW})
          AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
        ORDER BY COALESCE(last_recalled_at, created_at) DESC LIMIT 20`,
-    ).all(owner, fromTs, toTs, fromTs, toTs) as Array<{ id: number; emotion_tags: string; emotion_context: string | null }>;
+    ).all(owner, fromTs, toTs, fromTs, toTs, fromTs, toTs) as Array<{ id: number; emotion_tags: string; emotion_context: string | null }>;
     const forgotten = forgetSuppression(db, owner);
     if (forgotten.all) return null;
     const visible = rows.filter((row) => !forgotten.ids.has(row.id));
@@ -94,7 +116,7 @@ export function loadSessionTone(
     const contexts: string[] = [];
     for (const row of visible) {
       for (const tag of tagsOf(row)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      const context = row.emotion_context?.trim();
+      const context = row.emotion_context ? redactSecrets(row.emotion_context).trim() : "";
       if (context && context.length > 0 && !contexts.includes(context) && contexts.length < 2) contexts.push(context);
     }
     const tags = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([tag]) => tag);
@@ -116,7 +138,7 @@ export function loadActiveTrends(
   try {
     const rows = db.prepare(
       `SELECT id, topic FROM long_term_memories
-       WHERE ${eligibleSql()}
+       WHERE ${GENERAL_CONTEXT}
          AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?))
          AND topic IS NOT NULL AND trim(topic) != '' AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
        ORDER BY COALESCE(last_recalled_at, created_at) DESC LIMIT 500`,
@@ -164,7 +186,7 @@ export function listFlashbackCandidates(
       `SELECT id, content, memory_type, created_at, emotion_score, emotion_tags, confidence,
               importance_flags, topic, recall_count, last_recalled_at
        FROM long_term_memories
-       WHERE ${eligibleSql()}
+       WHERE ${GENERAL_CONTEXT}
        ORDER BY COALESCE(last_recalled_at, created_at) DESC LIMIT ?`,
     ).all(owner, Math.max(1, Math.min(limit, 500))) as ReturnType<typeof listFlashbackCandidates>;
   } catch {
@@ -202,21 +224,21 @@ export interface EmotionalProfileSection {
 }
 
 /** Build only the generated section body from current tagged durables. */
-export function buildEmotionalProfileSection(db: Database.Database, owner: string): EmotionalProfileSection {
+export function buildEmotionalProfileSection(db: Database.Database, owner: string): EmotionalProfileSection | null {
   let rows: EmotionRow[] = [];
   try {
     rows = db.prepare(
       `SELECT id, topic, emotion_tags, emotion_context, emotion_score, content, created_at
        FROM long_term_memories
-       WHERE ${eligibleSql()} AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
+       WHERE ${GENERAL_CONTEXT} AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
        ORDER BY created_at DESC, id DESC LIMIT 200`,
     ).all(owner) as EmotionRow[];
+    const forgotten = durableForgetSuppression(db, owner);
+    if (forgotten.all) return null;
+    rows = rows.filter((row) => !forgotten.ids.has(row.id));
   } catch {
-    return { lines: [], topics: 0, tags: 0 };
+    return null;
   }
-  const forgotten = forgetSuppression(db, owner);
-  if (forgotten.all) return { lines: [], topics: 0, tags: 0 };
-  rows = rows.filter((row) => !forgotten.ids.has(row.id));
   if (rows.length === 0) return { lines: [], topics: 0, tags: 0 };
   const tagCounts = new Map<string, number>();
   const topics = new Map<string, number>();
@@ -247,7 +269,8 @@ export function buildEmotionalProfileSection(db: Database.Database, owner: strin
     lines.push("Notable emotional memories:");
     for (const row of notable) {
       const date = new Date(row.created_at).toISOString().slice(0, 10);
-      lines.push(`- ${date} (${row.topic?.trim() || "general"}): ${row.content.slice(0, 160)}`);
+      const excerpt = redactSecrets(row.content).replace(/\s+/gu, " ").slice(0, 160);
+      lines.push(`- ${date} (${row.topic?.trim() || "general"}): ${excerpt}`);
     }
   }
   return { lines, topics: activeTopics.length, tags: topTags.length };
@@ -263,6 +286,7 @@ export function upsertGeneratedProfileSection(content: string, lines: readonly s
   const existing = content.split("\n");
   const start = existing.findIndex((line) => line.trim() === PROFILE_MARKER);
   if (start < 0) {
+    if (lines.length === 0) return content;
     const separator = content.length === 0 ? "" : content.endsWith("\n") ? "\n" : "\n\n";
     return `${content}${separator}${section}\n`;
   }
@@ -296,7 +320,7 @@ export function regenerateEmotionalProfile(
     return { updated: false, reason: "profile-absent", topics: 0, tags: 0 };
   }
   const section = buildEmotionalProfileSection(db, owner);
-  if (section.lines.length === 0) return { updated: false, reason: "no-emotion-data", topics: 0, tags: 0 };
+  if (!section) return { updated: false, reason: "emotion-data-unavailable", topics: 0, tags: 0 };
   const next = upsertGeneratedProfileSection(before, section.lines);
   if (next === before) return { updated: false, reason: "unchanged", topics: section.topics, tags: section.tags };
   let current: string;

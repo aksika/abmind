@@ -63,6 +63,7 @@ export class HostMemoryLifecycle {
       writerId: options.writerId,
       failOpen: options.failOpen !== false,
       ...(options.sessionState !== undefined ? { sessionState: options.sessionState } : {}),
+      onDurableCorrection: options.onDurableCorrection,
       ...(options.lastSleepRun !== undefined ? { lastSleepRun: options.lastSleepRun } : {}),
     };
   }
@@ -90,8 +91,9 @@ export class HostMemoryLifecycle {
     dedupSession: string;
     executionLabel: string;
     messages: ReadonlyArray<{ role: "user" | "assistant"; content: string; timestamp?: number }>;
-  }): { ids: number[]; reconciled: number; rejected: number } {
+  }): { ids: number[]; userMessageId: number | null; reconciled: number; rejected: number } {
     const ids: number[] = [];
+    let userMessageId: number | null = null;
     let reconciled = 0;
     let rejected = 0;
     const now = Date.now();
@@ -127,12 +129,13 @@ export class HostMemoryLifecycle {
       });
       if (id !== null) {
         ids.push(id);
+        if (msg.role === "user") userMessageId = id;
         knownSet().add(`${msg.role}\n${content}`);
       } else {
         rejected++;
       }
     }
-    return { ids, reconciled, rejected };
+    return { ids, userMessageId, reconciled, rejected };
   }
 
   /**
@@ -453,6 +456,7 @@ export class HostMemoryLifecycle {
         messages.push({ role: "assistant", content: input.assistant.content, timestamp: input.assistant.timestamp ?? now });
       }
       const targetSession = storageSessionIdFor(storageIdentity.conversationId, storageIdentity.purpose);
+      const checkpointSession = this.checkpointSessionFor({ ...storageIdentity, executionId });
       if (messages.length === 0) {
         // A completed turn with no text still ends the execution: held tool
         // summaries are not a turn and must not leak into a later one.
@@ -469,7 +473,7 @@ export class HostMemoryLifecycle {
       const captured = this.captureIntoSession({
         userId: identity.principalId,
         targetSession,
-        dedupSession: this.checkpointSessionFor({ ...identity, executionId }),
+        dedupSession: checkpointSession,
         executionLabel: executionId,
         messages,
       });
@@ -484,7 +488,7 @@ export class HostMemoryLifecycle {
         const toolRow = this.captureIntoSession({
           userId: identity.principalId,
           targetSession,
-          dedupSession: this.checkpointSessionFor({ ...identity, executionId }),
+          dedupSession: checkpointSession,
           executionLabel: executionId,
           messages: [{ role: "assistant", content: this.toolEvidenceRow(summaries), timestamp: now }],
         });
@@ -496,13 +500,14 @@ export class HostMemoryLifecycle {
         const pending = state?.takeCorrections(identity, executionId) ?? [];
         if (pending.length > 0) {
           const userContent = input.user?.content?.trim() ?? "";
-          const userMessageId = userContent
-            ? this.findStoredUserMessageId(
+          const userMessageId = captured.userMessageId
+            ?? (userContent
+              ? this.findCheckpointedUserMessageId(
                 identity.principalId,
                 userContent,
-                [targetSession, this.checkpointSessionFor({ ...identity, executionId })],
+                checkpointSession,
               )
-            : null;
+              : null);
           if (userMessageId === null) {
             correctionResults.push(makeDiagnostic(
               "completeTurn",
@@ -678,7 +683,7 @@ export class HostMemoryLifecycle {
       const store = this.memory.editor.getMutationStore();
       for (const emoji of [...new Set(input.emojis)].slice(0, 8)) {
         const reaction = reactionForEmoji(emoji);
-        for (const rawRef of input.supportRefs.slice(0, 20)) {
+        for (const rawRef of new Set(input.supportRefs.slice(0, 20))) {
           const match = /^db:durable:([1-9]\d*):(.+):([1-9]\d*)$/.exec(rawRef);
           if (!match || match[2] !== identity.principalId) {
             ignored++;
@@ -803,21 +808,19 @@ export class HostMemoryLifecycle {
     }
   }
 
-  /** The stored owner message this execution produced, checkpoint-first or
-   * completed-turn-first, bound by exact content. */
-  private findStoredUserMessageId(
+  /** Resolve evidence already captured in this execution's checkpoint. */
+  private findCheckpointedUserMessageId(
     userId: string,
     content: string,
-    sessions: readonly string[],
+    sessionId: string,
   ): number | null {
     const db = getMemoryDb(this.memory);
-    if (!db || sessions.length === 0) return null;
-    const placeholders = sessions.map(() => "?").join(",");
+    if (!db) return null;
     try {
       const row = db.prepare(
         `SELECT id FROM messages WHERE user_id = ? AND role = 'user' AND content = ?
-           AND session_id IN (${placeholders}) ORDER BY id DESC LIMIT 1`,
-      ).get(userId, content, ...sessions) as { id: number } | undefined;
+           AND session_id = ? ORDER BY id DESC LIMIT 1`,
+      ).get(userId, content, sessionId) as { id: number } | undefined;
       return row?.id ?? null;
     } catch {
       return null;
@@ -847,6 +850,7 @@ export class HostMemoryLifecycle {
       excerpt: userContent.slice(0, 500),
       classification: 1,
     }];
+    let corrected = false;
     for (const correction of pending) {
       const match = /^db:durable:([1-9]\d*):(.+):([1-9]\d*)$/.exec(correction.ref);
       if (!match || match[2] !== identity.principalId) {
@@ -856,13 +860,12 @@ export class HostMemoryLifecycle {
       const memoryId = Number(match[1]);
       const expectedRevision = Number(match[3]);
       const row = db.prepare(
-        `SELECT content, revision, classification, superseded_by_id, valid_to, topic, applicability_scope
+        `SELECT content, revision, classification, superseded_by_id, valid_to
          FROM long_term_memories WHERE id = ? AND user_id = ?`,
       ).get(memoryId, identity.principalId) as
         | {
             content: string; revision: number; classification: number;
-            superseded_by_id: number | null; valid_to: string | null; topic: string | null;
-            applicability_scope: string;
+            superseded_by_id: number | null; valid_to: string | null;
           }
         | undefined;
       if (!row) {
@@ -898,22 +901,12 @@ export class HostMemoryLifecycle {
             memoryId,
             expectedRevision,
             actorId: "tool:memory_correct",
+            ...(correction.outcome?.trim() ? { outcome: {
+              content: correction.outcome.trim(), authorityBasis: `owner turn ${executionId} closed durable ${memoryId}`, evidence,
+            } } : {}),
           });
-          if (correction.outcome?.trim()) {
-            store.storePersonalDurable({
-              userId: identity.principalId,
-              memoryType: "event",
-              content: correction.outcome.trim(),
-              authority: "user_statement",
-              authorityBasis: `owner turn ${executionId} closed durable ${memoryId}`,
-              applicabilityScope: JSON.parse(row.applicability_scope) as Record<string, unknown>,
-              evidence,
-              classification: row.classification,
-              ...(row.topic ? { topic: row.topic } : {}),
-              actorId: "tool:memory_correct",
-            });
-          }
         }
+        corrected = true;
       } catch (err) {
         diagnostics.push(makeDiagnostic(
           "completeTurn",
@@ -922,6 +915,7 @@ export class HostMemoryLifecycle {
         ));
       }
     }
+    if (corrected) this.options.onDurableCorrection?.();
     return diagnostics;
   }
 

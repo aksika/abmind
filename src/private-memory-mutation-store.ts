@@ -199,15 +199,7 @@ export class PrivateMemoryMutationStore {
     return recordDurableOutcome(this.db, opts);
   }
 
-  closePersonalDurable(opts: {
-    userId: string;
-    memoryId: number;
-    expectedRevision?: number;
-    validTo?: string;
-    actorId: string;
-    supersededById?: number;
-    provenancePatch?: Record<string, unknown>;
-  }): { closed: boolean; alreadyClosed: boolean } {
+  closePersonalDurable(opts: Parameters<typeof closeDurable>[1]): { closed: boolean; alreadyClosed: boolean } {
     this.assertOwner(opts.userId);
     return closeDurable(this.db, opts);
   }
@@ -463,9 +455,18 @@ export class PrivateMemoryMutationStore {
       evidence = [{ kind: "direct", ref: "direct", excerpt: content.slice(0, 500), classification }];
     }
 
+    // Dreamy can preserve a verbatim owner quote as a user statement, just
+    // like native/basic sleep promotion. A direct tool assertion stays an
+    // inference even when its text happens to match a stored owner message.
+    const ownerQuote = ctx.origin === "dreamy" && evidence.some((entry) =>
+      entry.kind === "user_message" && entry.excerpt.trim() === content);
     const duplicate = this.db.prepare(
-      "SELECT id, revision FROM long_term_memories WHERE user_id = ? AND content = ? AND superseded_by_id IS NULL ORDER BY created_at DESC LIMIT 1",
-    ).get(ctx.userId, content) as { id: number; revision: number } | undefined;
+      `SELECT id, revision FROM long_term_memories
+       WHERE user_id = ? AND content = ? AND superseded_by_id IS NULL
+         AND (valid_to IS NULL OR valid_to > date('now','localtime'))
+         AND (? = 0 OR authority IN ('user_statement', 'confirmed_decision'))
+       ORDER BY created_at DESC LIMIT 1`,
+    ).get(ctx.userId, content, ownerQuote ? 1 : 0) as { id: number; revision: number } | undefined;
     if (duplicate) {
       // Exact duplicate: fill only empty metadata on the existing row; never
       // rewrite content or bump the revision.
@@ -506,8 +507,8 @@ export class PrivateMemoryMutationStore {
         memoryType: input.memoryType || "fact",
         content,
         contentOriginal: input.contentOriginal?.trim() || null,
-        authority: "inference",
-        authorityBasis: `direct ${ctx.actorId} store`,
+        authority: ownerQuote ? "user_statement" : "inference",
+        authorityBasis: ownerQuote ? `verbatim owner quote via ${ctx.actorId}` : `direct ${ctx.actorId} store`,
         applicabilityScope: { scope: "general" },
         provenance,
         evidence,

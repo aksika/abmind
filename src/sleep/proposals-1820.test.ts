@@ -14,6 +14,7 @@ import type { ProposalSnapshot } from "./proposals.js";
 import { buildRecallProjection } from "../recall-projection-build.js";
 import { runOwnedPipeline } from "../owned-pipeline.js";
 import { localDate } from "../local-time.js";
+import { markDurableGraphExtracted } from "../personal-durable.js";
 
 const OWNER = "master";
 const USER_CHANGE = 101;
@@ -70,6 +71,12 @@ function makeSnapshot(ids: readonly number[]): ProposalSnapshot {
   const snapshot = emptySnapshot("run-1820", "contradiction-and-graph", OWNER,
     ["change", "invalidate", "merge", "relate", "relevance", "outcome", "question_correct", "question_close"]);
   for (const id of ids) snapshot.shown.set(id, 1);
+  snapshot.learning = {
+    relevanceIds: [...ids],
+    outcomeIds: [...ids],
+    changePairs: [{ oldId: 30, newId: 40 }],
+    mergePairs: [{ keepId: 50, dropId: 51 }],
+  };
   snapshot.sources.set(USER_CHANGE, "I no longer work at Acme; I moved to Beta.");
   snapshot.sources.set(USER_OUTCOME, "The tabs approach worked and we shipped release 9.");
   snapshot.sources.set(ASSISTANT_MSG, "Great, that worked.");
@@ -103,6 +110,26 @@ function baseDb(): Database.Database {
 }
 
 describe("#1820 learning proposals", () => {
+  it("preserves a verbatim extraction as owner evidence even after an identical direct store", async () => {
+    const db = baseDb();
+    const quote = "I no longer work at Acme; I moved to Beta.";
+    seedDurable(db, 41, { content: quote, topic: "work", authority: "inference" });
+    const snapshot = makeSnapshot([30]);
+    snapshot.eligible.add("store");
+    const extracted = await apply(db, snapshot,
+      `PROPOSE_STORE srcmsg=${USER_CHANGE} type=fact emotion=0 topic=work text="${quote}"`);
+    const replacement = extracted.receipts[0]?.memoryId;
+    expect(extracted.receipts[0]).toMatchObject({ disposition: "accepted" });
+    expect(replacement).not.toBe(41);
+    if (replacement === undefined) throw new Error("owner quote was not extracted");
+    const change = makeSnapshot([30, replacement]);
+    change.learning!.changePairs.push({ oldId: 30, newId: replacement });
+    const result = await apply(db, change,
+      `CHANGE old=30 new=${replacement} evidence=msg=${USER_CHANGE}`);
+    expect(result.receipts[0]).toMatchObject({ disposition: "accepted" });
+    db.close();
+  });
+
   it("links an explicit owner change and leaves no validity gap", async () => {
     const db = baseDb();
     seedDurable(db, 41, { content: "The user works at Beta", topic: "work" });
@@ -122,6 +149,8 @@ describe("#1820 learning proposals", () => {
   it("refuses a change without an explicit marker or across scopes", async () => {
     const db = baseDb();
     const snapshot = makeSnapshot([30, 40]);
+    const unpaired = await apply(db, snapshot, `CHANGE old=40 new=30 evidence=msg=${USER_CHANGE}`);
+    expect(unpaired.receipts[0]).toMatchObject({ disposition: "rejected", reason: "pair was not shown as a change candidate" });
     snapshot.sources.set(USER_CHANGE, "I work at Beta now.");
     db.prepare("UPDATE messages SET content = ? WHERE id = ?").run("I work at Beta now.", USER_CHANGE);
     const noMarker = await apply(db, snapshot, `CHANGE old=30 new=40 evidence=msg=${USER_CHANGE}`);
@@ -193,6 +222,12 @@ describe("#1820 learning proposals", () => {
     const provenance = JSON.parse(row.provenance) as Record<string, unknown>;
     expect(provenance["graph"]).toMatchObject({ entities: expect.arrayContaining(["Acme", "Beta"]) });
     expect(typeof provenance["graphExtractedAt"]).toBe("number");
+    const later = (provenance["graphExtractedAt"] as number) + 10_000;
+    expect(markDurableGraphExtracted(db, { userId: OWNER, memoryId: 70, expectedRevision: 1, at: later }))
+      .toEqual({ marked: false });
+    const replay = await apply(db, snapshot, 'RELATE memory=70 entities="Acme"');
+    expect(replay.receipts[0]).toMatchObject({ disposition: "rejected" });
+    expect(db.prepare("SELECT provenance FROM long_term_memories WHERE id = 70").get()).toEqual({ provenance: row.provenance });
     db.close();
   });
 
@@ -283,6 +318,7 @@ describe("#1820 learning proposals", () => {
     };
     expect(old.valid_to).toBe(localDate(new Date(evidenceTs)));
     expect(old.superseded_by_id).toBe(40);
+    expect(db.prepare("SELECT valid_from FROM long_term_memories WHERE id = 40").get()).toEqual({ valid_from: old.valid_to });
     db.close();
   });
 
@@ -327,6 +363,11 @@ describe("#1820 learning proposals", () => {
     const db = baseDb();
     const snapshot = makeSnapshot([30]);
     const line = `RELEVANCE memory=30 delta=+1 evidence=msg=${USER_CHANGE}`;
+    const untracked = makeSnapshot([30]);
+    untracked.learning!.relevanceIds.length = 0;
+    expect((await apply(db, untracked, line)).receipts[0]).toMatchObject({
+      disposition: "rejected", reason: "memory was not shown as a relevance candidate",
+    });
     const first = await apply(db, snapshot, line);
     expect(first.receipts[0]).toMatchObject({ op: "relevance", disposition: "accepted", memoryId: 30 });
     let row = db.prepare("SELECT relevance_score FROM long_term_memories WHERE id = 30").get() as { relevance_score: number };

@@ -15,6 +15,7 @@ import { createEpisode, decayUndeliveredEpisodeProminence, getEpisode, recordEpi
 import {
   buildEmotionalProfileSection,
   durableTrend,
+  listFlashbackCandidates,
   loadSessionTone,
   pickEmotionalFlashback,
   regenerateEmotionalProfile,
@@ -78,6 +79,21 @@ describe("#1820 emotional context", () => {
     expect(durableTrend(db, OWNER, "work")).toMatch(/rising|falling|volatile|stable/);
   });
 
+  it("keeps scoped memories out of general emotional context", () => {
+    const now = Date.now();
+    seed("General joy", { topic: "shipping", tags: ["joy"], emotion: 3, createdAt: now - 1 });
+    const restricted = seed("Scoped frustration", {
+      topic: "shipping", tags: ["frustration"], emotion: -5, context: "private project", createdAt: now,
+    });
+    db.prepare("UPDATE long_term_memories SET applicability_scope = ? WHERE id = ?")
+      .run('{"scope":"work"}', restricted);
+    expect(loadSessionTone(db, OWNER, now - 100, now + 100)).toEqual({ tags: ["joy"], contexts: [] });
+    expect(durableTrend(db, OWNER, "shipping")).toBeNull();
+    expect(durableTrend(db, OWNER, "shipping", { scope: "work" })).not.toBeNull();
+    expect(listFlashbackCandidates(db, OWNER).map((row) => row.id)).not.toContain(restricted);
+    expect(buildEmotionalProfileSection(db, OWNER)?.lines.join("\n")).not.toContain("Scoped frustration");
+  });
+
   it("picks an emotional flashback and falls back only to eligible rows", () => {
     const now = Date.now();
     seed("very emotional", { topic: "life", tags: ["joy"], emotion: 5, createdAt: now });
@@ -100,6 +116,7 @@ describe("#1820 emotional context", () => {
     writeFileSync(path, before, "utf-8");
 
     const section = buildEmotionalProfileSection(db, OWNER);
+    if (!section) throw new Error("profile inputs unavailable");
     expect(section.lines[0]).toBe("## Emotional Patterns (auto-generated)");
     const withoutOld = upsertGeneratedProfileSection(before, section.lines);
     expect(withoutOld.startsWith("# User Profile\n\n- Name: Test\n\n")).toBe(true);
@@ -111,6 +128,11 @@ describe("#1820 emotional context", () => {
     const after = readFileSync(path, "utf-8");
     expect(after).toContain("**work**");
     expect(after).toContain("## Notes");
+    db.prepare("UPDATE long_term_memories SET applicability_scope = ? WHERE user_id = ?")
+      .run('{"scope":"work"}', OWNER);
+    expect(regenerateEmotionalProfile(db, OWNER, tmpDir).updated).toBe(true);
+    expect(readFileSync(path, "utf-8")).not.toContain("Emotional Patterns");
+    expect(readFileSync(path, "utf-8")).toContain("## Notes\n\n- keep me");
   });
 
   it("decays undelivered episodes once per interval and keeps delivered ones", () => {

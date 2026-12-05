@@ -8,9 +8,25 @@
  * advertises the field. Owner dispatch stays at the acceptance boundary.
  */
 import { describe, it, expect } from "vitest";
-import { SdkRecallInput, StrictRecallInput } from "./mcp-server.js";
+import { z } from "zod";
+import { MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL } from "./host-integration/shared-tools.js";
+import { SdkRecallInput, SdkStoreInput, StrictRecallInput } from "./mcp-server.js";
 
 describe("mcp recall input contract", () => {
+  it("advertises canonical memory fields and the MCP store idempotency key", () => {
+    const { $schema: _recallDialect, ...recall } = z.toJSONSchema(SdkRecallInput, { target: "draft-7", io: "input" });
+    const { $schema: _storeDialect, ...store } = z.toJSONSchema(SdkStoreInput, { target: "draft-7", io: "input" });
+    expect(recall).toEqual(MEMORY_RECALL_TOOL.inputSchema);
+    expect(store).toEqual({
+      ...MEMORY_STORE_TOOL.inputSchema,
+      properties: {
+        ...(MEMORY_STORE_TOOL.inputSchema["properties"] as Record<string, unknown>),
+        operationId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      required: ["emotionScore", "operationId"],
+    });
+    expect(SdkStoreInput.safeParse({ emotionScore: 0 }).success).toBe(true);
+  });
   it("advertises profile to models as an optional field", () => {
     expect("profile" in SdkRecallInput.shape).toBe(true);
     const parsed = SdkRecallInput.safeParse({ keywords: ["migration"] });

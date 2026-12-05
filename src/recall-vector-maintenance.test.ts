@@ -230,6 +230,7 @@ async function startDaemonHost(memoryDir: string): Promise<AbmindServiceHost> {
       authenticatedBy: "embedded",
     },
     leaseRoot: join(memoryDir, "leases"),
+    lifecycleWriteOwners: [OWNER],
     processIdentity: new InjectableProcessIdentity({ pid: 7101, startToken: "vector-boot" }),
   });
   await host.start();
@@ -275,6 +276,33 @@ describe("daemon recall vector upkeep", () => {
       expect(packet.stageOutcomes.Se?.status).toBe("completed");
       expect(packet.stageOutcomes.Se?.hitCount).toBeGreaterThan(0);
       expect(packet.items.some((item) => item.rationale.includes("embedding"))).toBe(true);
+
+      if (!stored.ok || !stored.result.stored) throw new Error("durable store failed");
+      const { memoryId, semanticRevision } = stored.result;
+      const identity = {
+        principalId: OWNER, automaticWriteOwner: OWNER, host: "test",
+        conversationId: "conversation", executionId: "correct-boat", origin: "main",
+      };
+      const held = await host.service!.handle({
+        version: ABMIND_PROTOCOL_VERSION,
+        requestId: "hold-correction",
+        method: "private.lifecycleCorrect",
+        idempotencyKey: "hold-correction",
+        payload: { identity, ref: `db:durable:${memoryId}:${OWNER}:${semanticRevision}`,
+          action: "correct", text: "the boat leaves at ten" },
+      }, serviceContext());
+      expect(held).toMatchObject({ ok: true, result: { status: "pending" } });
+      const completed = await host.service!.handle({
+        version: ABMIND_PROTOCOL_VERSION,
+        requestId: "complete-correction",
+        method: "private.lifecycleCompleteTurn",
+        idempotencyKey: "complete-correction",
+        payload: { identity, turn: { kind: "user" }, user: { content: "The boat leaves at ten now" } },
+      }, serviceContext());
+      expect(completed).toMatchObject({ ok: true, result: { status: "recorded" } });
+      expect(vectorCount(db)).toBe(0);
+      await waitFor(() => vectorCount(db) === 1);
+      expect(recallProjectionStatus(db).vectorsIndexed).toBe(1);
     } finally {
       await host.stop();
     }

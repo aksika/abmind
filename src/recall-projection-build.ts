@@ -471,7 +471,8 @@ function insertDurableDoc(db: Database.Database, owner: string, generation: numb
     `INSERT INTO recall_documents
       (layer, record_id, owner, source_version, generation, safe_text, original_text, keywords, scope, authority, classification, source_refs, signature)
      VALUES ('durable', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(layer, record_id, owner, source_version, generation) DO NOTHING`,
+     ON CONFLICT(layer, record_id, owner, source_version, generation)
+     DO UPDATE SET keywords = excluded.keywords WHERE recall_documents.keywords IS NOT excluded.keywords`,
   ).run(
     row.id, owner, version, generation, safeText, row.contentOriginal ?? "", projectionKeywords(row.topic, row.keywords),
     row.scope, row.authority, row.classification,

@@ -111,6 +111,8 @@ export interface ProposalSnapshot {
   durableAuthorities: Map<number, string>;
   /** #1820: shown legacy rows eligible for graph re-extraction. */
   graphCandidates: Map<number, { revision: number; content: string; evidence: string }>;
+  learning?: Pick<import("./learning-candidates.js").LearningCandidates,
+    "relevanceIds" | "outcomeIds" | "changePairs" | "mergePairs">;
 }
 
 export function emptySnapshot(runId: string, step: string, principal: string, eligible: readonly ProposalOp[]): ProposalSnapshot {
@@ -894,6 +896,9 @@ async function applyLearningProposal(
   if (op === "relevance") {
     const memoryId = parseIntArg(args, "memory");
     if (memoryId === null) return { disposition: "rejected", reason: "memory id missing" };
+    if (!ctx.snapshot.learning?.relevanceIds.includes(memoryId)) {
+      return { disposition: "rejected", reason: "memory was not shown as a relevance candidate", memoryId };
+    }
     const deltaRaw = args.get("delta");
     if (deltaRaw !== "+1" && deltaRaw !== "-1") return { disposition: "rejected", reason: "delta must be +1 or -1", memoryId };
     if (state.relevanceUpdated.has(memoryId)) {
@@ -920,6 +925,9 @@ async function applyLearningProposal(
   if (op === "outcome") {
     const memoryId = parseIntArg(args, "memory");
     if (memoryId === null) return { disposition: "rejected", reason: "memory id missing" };
+    if (!ctx.snapshot.learning?.outcomeIds.includes(memoryId)) {
+      return { disposition: "rejected", reason: "memory was not shown as an outcome candidate", memoryId };
+    }
     const resultRaw = args.get("result");
     if (resultRaw !== "success" && resultRaw !== "failure") {
       return { disposition: "rejected", reason: "result must be success or failure", memoryId };
@@ -1007,6 +1015,9 @@ async function applyLearningProposal(
     if (keepId === null || dropId === null || keepId === dropId) {
       return { disposition: "rejected", reason: "keep and drop must be two shown memory ids" };
     }
+    if (!ctx.snapshot.learning?.mergePairs.some((pair) => pair.keepId === keepId && pair.dropId === dropId)) {
+      return { disposition: "rejected", reason: "pair was not shown as a merge candidate", memoryId: keepId };
+    }
     if (state.mergeCount >= MAX_MERGES_PER_RUN) {
       return { disposition: "declined", reason: `run merge bound ${MAX_MERGES_PER_RUN} reached`, memoryId: keepId };
     }
@@ -1067,6 +1078,9 @@ async function applyLearningProposal(
   const newId = parseIntArg(args, "new");
   if (oldId === null || newId === null || oldId === newId) {
     return { disposition: "rejected", reason: "old and new must be two shown memory ids" };
+  }
+  if (!ctx.snapshot.learning?.changePairs.some((pair) => pair.oldId === oldId && pair.newId === newId)) {
+    return { disposition: "rejected", reason: "pair was not shown as a change candidate", memoryId: oldId };
   }
   if (built === null || "reason" in built) return { disposition: "rejected", reason: "owner evidence missing", memoryId: oldId };
   if (!hasExplicitChangeMarker(built.excerpt)) {

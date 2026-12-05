@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { MemoryManager, getMemoryDb } from "./memory-manager.js";
 import { makeMemoryTestConfig } from "./test-helpers.js";
 import { buildSessionStartContext } from "./session-context.js";
+import { storeDurable } from "./personal-durable.js";
 
 function insertMessage(manager: MemoryManager, role: string, content: string, timestamp: number): void {
   const db = getMemoryDb(manager)!;
@@ -87,6 +88,27 @@ describe("buildSessionStartContext", () => {
 
     expect(result).toContain("[RECENT — last session, ended");
     expect(result).toContain("new message");
+  });
+
+  it("uses only the most recent conversation's window for tone", () => {
+    const now = Date.now();
+    const db = getMemoryDb(manager)!;
+    for (const [session, tag, started] of [["older", "sadness", now - 60_000], ["latest", "joy", now - 1000]] as const) {
+      const source = Number(db.prepare(
+        "INSERT INTO messages (role, content, timestamp, user_id, session_id) VALUES ('user', ?, ?, '1', ?)",
+      ).run(tag, started, session).lastInsertRowid);
+      db.prepare("INSERT INTO messages (role, content, timestamp, user_id, session_id) VALUES ('assistant', 'Noted', ?, '1', ?)")
+        .run(started + 10, session);
+      const memory = storeDurable(db, {
+        userId: "1", memoryType: "event", content: tag, authority: "user_statement",
+        authorityBasis: "test", actorId: "test",
+        evidence: [{ kind: "user_message", ref: `messages:${source}`, excerpt: tag, classification: 1 }],
+        emotionTags: [tag],
+      });
+      db.prepare("UPDATE long_term_memories SET created_at = ? WHERE id = ?").run(started + 1, memory.id);
+    }
+    const result = buildSessionStartContext(manager, "1").text;
+    expect(result).toContain("[Last session tone: joy]");
   });
 
   it("enrichment fills backward (older pairs) with consolidation interleave", () => {

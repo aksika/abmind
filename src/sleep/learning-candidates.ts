@@ -22,6 +22,7 @@ const MAX_OUTCOME_TARGETS = 20;
 const MAX_OWNER_MESSAGES = 60;
 
 const ELIGIBLE = `superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0
+  AND (valid_from IS NULL OR valid_from <= date('now','localtime'))
   AND (valid_to IS NULL OR valid_to > date('now','localtime'))`;
 
 type CandidateDurable = {
@@ -29,6 +30,7 @@ type CandidateDurable = {
   revision: number;
   content: string;
   memory_type: string;
+  applicability_scope: string;
   authority: string;
   topic: string | null;
   keywords: string | null;
@@ -45,6 +47,10 @@ export interface LearningCandidates {
   readonly graphSection: string;
   readonly outcomeSection: string;
   readonly shownIds: number[];
+  readonly relevanceIds: number[];
+  readonly outcomeIds: number[];
+  readonly changePairs: Array<{ oldId: number; newId: number }>;
+  readonly mergePairs: Array<{ keepId: number; dropId: number }>;
   readonly graphRows: Array<{ id: number; revision: number; content: string; evidence: string }>;
   readonly sourceMessages: Array<{ id: number; role: string; content: string }>;
 }
@@ -91,18 +97,6 @@ function evidenceExcerpts(raw: string): string {
     return redactSecrets(text).slice(0, 1000);
   } catch {
     return "";
-  }
-}
-
-function loadDurables(db: Database.Database, owner: string, limit: number): CandidateDurable[] {
-  try {
-    return db.prepare(
-      `SELECT id, revision, content, memory_type, authority, topic, keywords, confidence, created_at, provenance
-       FROM long_term_memories WHERE user_id = ? AND ${ELIGIBLE}
-       ORDER BY created_at DESC, id DESC LIMIT ?`,
-    ).all(owner, limit) as CandidateDurable[];
-  } catch {
-    return [];
   }
 }
 
@@ -163,19 +157,28 @@ export function loadLearningCandidates(
   // Explicit owner changes: new owner statements with a marker paired to
   // older same-type/same-topic claims.
   const changes: string[] = [];
+  const changePairs: LearningCandidates["changePairs"] = [];
   try {
-    const all = loadDurables(db, owner, 500);
-    const newRows = all
-      .filter((row) => row.created_at >= lastRunTs)
-      .filter((row) => (row.authority === "user_statement" || row.authority === "confirmed_decision")
-        && hasExplicitChangeMarker(row.content))
-      .slice(0, 20);
+    const newRows = db.prepare(
+      `SELECT id, content, memory_type, topic, applicability_scope, created_at
+       FROM long_term_memories WHERE user_id = ? AND ${ELIGIBLE}
+         AND created_at >= ? AND authority IN ('user_statement', 'confirmed_decision')
+       ORDER BY created_at DESC, id DESC`,
+    ).iterate(owner, lastRunTs) as Iterable<CandidateDurable>;
+    const lookupOlder = db.prepare(
+      `SELECT id, content, memory_type, topic FROM long_term_memories
+       WHERE user_id = ? AND ${ELIGIBLE} AND memory_type = ? AND topic IS ?
+         AND applicability_scope = ? AND (created_at, id) < (?, ?)
+       ORDER BY created_at DESC, id DESC LIMIT 500`,
+    );
     const pairs: Array<{ old: CandidateDurable; next: CandidateDurable }> = [];
+    let changeClaims = 0;
     for (const next of newRows) {
-      const candidates = all
-        .filter((old) => old.id !== next.id)
-        .filter((old) => old.memory_type === next.memory_type && (old.topic ?? null) === (next.topic ?? null))
+      if (!hasExplicitChangeMarker(next.content) || suppressed(db, owner, next.id)) continue;
+      if (++changeClaims > 20) break;
+      const candidates = (lookupOlder.all(owner, next.memory_type, next.topic, next.applicability_scope, next.created_at, next.id) as CandidateDurable[])
         .filter((old) => lexicalOverlap(old.content, next.content) > 0 || (old.topic !== null && old.topic === next.topic))
+        .filter((old) => !suppressed(db, owner, old.id))
         .sort((a, b) => lexicalOverlap(b.content, next.content) - lexicalOverlap(a.content, next.content))
         .slice(0, 2);
       for (const old of candidates) {
@@ -187,6 +190,7 @@ export function loadLearningCandidates(
     for (const pair of pairs) {
       shown.add(pair.old.id);
       shown.add(pair.next.id);
+      changePairs.push({ oldId: pair.old.id, newId: pair.next.id });
       changes.push(`[change-candidate old=${pair.old.id} new=${pair.next.id}] old (${pair.old.memory_type}, ${pair.old.topic ?? "general"}): ${preview(pair.old.content)} || new: ${preview(pair.next.content)}`);
     }
   } catch {
@@ -195,6 +199,7 @@ export function loadLearningCandidates(
 
   // Duplicate merge candidates: normalized equality or signature >= 0.95.
   const merges: string[] = [];
+  const mergePairs: LearningCandidates["mergePairs"] = [];
   try {
     const rows = db.prepare(
       `SELECT * FROM long_term_memories WHERE user_id = ? AND ${ELIGIBLE}
@@ -211,11 +216,13 @@ export function loadLearningCandidates(
         if (keep.memory_type !== drop.memory_type) continue;
         if (keep.authority !== drop.authority) continue;
         if (keep.applicability_scope !== drop.applicability_scope) continue;
+        if (keep.classification !== drop.classification) continue;
         if (!claimsEquivalent(keep, drop)) continue;
         paired.add(keep.id);
         paired.add(drop.id);
         shown.add(keep.id);
         shown.add(drop.id);
+        mergePairs.push({ keepId: keep.id, dropId: drop.id });
         merges.push(`[merge-candidate keep=${keep.id} drop=${drop.id}] (${keep.memory_type}, ${keep.topic ?? "general"}): ${preview(keep.content)} || ${preview(drop.content)}`);
         break;
       }
@@ -254,6 +261,7 @@ export function loadLearningCandidates(
   // Outcome targets: delivered/cited goals, decisions, lessons plus current
   // targets newly matched by owner messages.
   const outcomes: string[] = [];
+  const outcomeIds: number[] = [];
   try {
     const candidates = new Map<number, CandidateDurable>();
     for (const row of deliveredRows) {
@@ -261,13 +269,13 @@ export function loadLearningCandidates(
         candidates.set(row.id, row);
       }
     }
-    const targets = db.prepare(
+    const targets = ownerMessages.length === 0 ? [] : db.prepare(
       `SELECT id, revision, content, memory_type, authority, topic, keywords, confidence, created_at, provenance
        FROM long_term_memories
        WHERE user_id = ? AND ${ELIGIBLE}
          AND memory_type IN ('goal','decision','lesson')
-       ORDER BY created_at DESC, id DESC LIMIT 200`,
-    ).all(owner) as CandidateDurable[];
+       ORDER BY created_at DESC, id DESC`,
+    ).iterate(owner) as Iterable<CandidateDurable>;
     for (const target of targets) {
       if (candidates.size >= MAX_OUTCOME_TARGETS) break;
       if (candidates.has(target.id) || suppressed(db, owner, target.id)) continue;
@@ -280,6 +288,7 @@ export function loadLearningCandidates(
     }
     for (const target of [...candidates.values()].slice(0, MAX_OUTCOME_TARGETS)) {
       shown.add(target.id);
+      outcomeIds.push(target.id);
       outcomes.push(`[id=${target.id}] (${target.memory_type}, ${target.topic ?? "general"}, confidence ${target.confidence ?? 3}) ${preview(target.content)}`);
     }
   } catch {
@@ -294,6 +303,10 @@ export function loadLearningCandidates(
     graphSection,
     outcomeSection: outcomes.length > 0 ? outcomes.join("\n") : "No goal, decision or lesson matches the run's owner messages.",
     shownIds: [...shown],
+    relevanceIds: deliveredRows.map((row) => row.id),
+    outcomeIds,
+    changePairs,
+    mergePairs,
     graphRows,
     sourceMessages,
   };

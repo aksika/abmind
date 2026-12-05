@@ -167,6 +167,10 @@ describe("topic indexing and ranking", () => {
   it("reindexes a topic filled by scoring without changing the revision", async () => {
     const id = seed("ships software on Fridays", { keywords: ["release"] });
     build();
+    const vector = Buffer.from(new Float32Array([1]).buffer);
+    db.prepare(`INSERT INTO recall_vectors (doc_id, model, dim, vector, source_version)
+      SELECT id, 'fixture', 1, ?, source_version FROM recall_documents WHERE record_id = ? AND layer = 'durable'`)
+      .run(vector, id);
     fillDurableMetadata(db, {
       userId: OWNER,
       memoryId: id,
@@ -177,6 +181,7 @@ describe("topic indexing and ranking", () => {
     expect(hit).toBeDefined();
     const row = db.prepare("SELECT revision FROM long_term_memories WHERE id = ?").get(id) as { revision: number };
     expect(row.revision).toBe(1);
+    expect(db.prepare("SELECT vector FROM recall_vectors").get()).toEqual({ vector });
   });
 
   it("ranks comparable lexical matches by citation quality", async () => {
@@ -217,10 +222,19 @@ describe("learning candidates", () => {
 
   it("offers an unrecent goal when a new owner message matches its topic", () => {
     const id = seed("Ship the harbor release", { memoryType: "goal", topic: "release" });
+    const other = seed("Different goal", { memoryType: "goal", topic: "unrelated" });
+    db.prepare("UPDATE long_term_memories SET created_at = 0 WHERE id = ?").run(id);
+    db.prepare(`INSERT INTO long_term_memories
+      (user_id, memory_type, content, topic, authority, applicability_scope, provenance,
+       evidence, classification, created_at, updated_at)
+      SELECT user_id, memory_type, content || ' ' || seq.value, topic, authority, applicability_scope, provenance,
+             evidence, classification, created_at, updated_at FROM long_term_memories
+      CROSS JOIN json_each(?) AS seq WHERE long_term_memories.id = ?`)
+      .run(JSON.stringify(Array.from({ length: 205 }, (_, i) => i)), other);
     db.prepare(
       "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, 's1', 'user', 'The release shipped yesterday', ?)",
     ).run(OWNER, Date.now());
-    const candidates = loadLearningCandidates(db, new SleepDataAccess(db, OWNER), OWNER, 0, 0);
+    const candidates = loadLearningCandidates(db, new SleepDataAccess(db, OWNER), OWNER, 1000, 0);
     expect(candidates.outcomeSection).toContain(`[id=${id}]`);
     expect(candidates.shownIds).toContain(id);
   });

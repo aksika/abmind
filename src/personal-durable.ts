@@ -548,7 +548,6 @@ export function fillDurableMetadata(
     ).run(...values, Date.now(), opts.memoryId, opts.userId);
     if (info.changes !== 1) throw new Error("metadata update lost the row");
     if (keywordsChanged || topicChanged) {
-      dropSourceDocuments(db, opts.userId, "durable", opts.memoryId);
       indexDurableDocument(db, opts.userId, opts.memoryId);
     }
   })();
@@ -623,8 +622,10 @@ export function applyReactionToDurable(
   if (!row) return { applied: false, reason: "not_found" };
   if (row.revision !== opts.expectedRevision) return { applied: false, reason: "stale" };
   if (row.superseded_by_id !== null) return { applied: false, reason: "superseded" };
-  if (row.classification >= 3) return { applied: false, reason: "sealed" };
-  if (row.valid_to !== null && row.valid_to <= todayLocal()) return { applied: false, reason: "closed" };
+  if (row.classification >= 3 || row.encrypted !== 0) return { applied: false, reason: "sealed" };
+  if ((row.valid_from !== null && row.valid_from > todayLocal())
+    || (row.valid_to !== null && row.valid_to <= todayLocal())) return { applied: false, reason: "outside_validity" };
+  if (isSuppressedByForget(db, opts.userId, { durableId: opts.memoryId })) return { applied: false, reason: "forgotten" };
   const nextScore = clampEmotionScore((row.emotion_score ?? 0) + opts.delta);
   const tags = decodeStringList(row.emotion_tags);
   if (!tags.includes(opts.tag)) tags.push(opts.tag);
@@ -787,6 +788,9 @@ export function linkDurableSupersession(
     ?? newRow.valid_from
     ?? evidenceLocalDate(db, opts.userId, opts.evidence)
     ?? todayLocal();
+  if (oldRow.valid_from !== null && validTo < oldRow.valid_from) {
+    throw new Error("replacement starts before the replaced claim");
+  }
   const patch = {
     supersession: {
       by: opts.newId,
@@ -795,6 +799,14 @@ export function linkDurableSupersession(
     },
   };
   db.transaction(() => {
+    if (newRow.valid_from === null) {
+      const updated = db.prepare(
+        "UPDATE long_term_memories SET valid_from = ? WHERE id = ? AND user_id = ? AND revision = ? AND valid_from IS NULL",
+      )
+        .run(validTo, opts.newId, opts.userId, opts.expectedNewRevision);
+      if (updated.changes !== 1) throw new Error("replacement changed before its validity was set");
+      indexDurableDocument(db, opts.userId, opts.newId);
+    }
     closeDurable(db, {
       userId: opts.userId,
       memoryId: opts.oldId,
@@ -936,11 +948,12 @@ export function mergeDurables(
     ).run(todayLocal(), opts.keepId, opts.keepId, now, opts.dropId, opts.userId, opts.expectedDropRevision);
     if (dropInfo.changes !== 1) throw new Error("merge lost the dropped row");
     dropSourceDocuments(db, opts.userId, "durable", opts.dropId);
-    dropSourceDocuments(db, opts.userId, "durable", opts.keepId);
     indexDurableDocument(db, opts.userId, opts.keepId);
   })();
   return { merged: true };
 }
+
+const GRAPH_UNSETTLED = `json_extract(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.graphExtractedAt') IS NULL`;
 
 function mergeGraphProvenance(raw: string, graph: { entities: string[]; relations: GraphRelationInput[] }, at: number): string {
   let base: Record<string, unknown> = {};
@@ -975,16 +988,16 @@ export function applyDurableGraphExtraction(
   if (row.superseded_by_id !== null || row.classification >= 3) return { applied: false };
   if (row.valid_to !== null && row.valid_to <= todayLocal()) return { applied: false };
   const now = opts.at ?? Date.now();
-  db.transaction(() => {
+  return db.transaction(() => {
     const info = db.prepare(
       `UPDATE long_term_memories SET provenance = ?, updated_at = ?
-       WHERE id = ? AND user_id = ? AND revision = ? AND superseded_by_id IS NULL`,
+       WHERE id = ? AND user_id = ? AND revision = ? AND superseded_by_id IS NULL AND ${GRAPH_UNSETTLED}`,
     ).run(mergeGraphProvenance(row.provenance, opts.graph, now), now, opts.memoryId, opts.userId, opts.expectedRevision);
-    if (info.changes !== 1) throw new Error("graph extraction lost the row");
+    if (info.changes === 0) return { applied: false };
     const gen = servingGeneration(db);
     if (gen !== null) deriveDurableGraphEdges(db, opts.userId, opts.memoryId, gen);
+    return { applied: true };
   })();
-  return { applied: true };
 }
 
 /** Finish one shown legacy row even when it produced no accepted graph. */
@@ -995,13 +1008,15 @@ export function markDurableGraphExtracted(
   requireReady(db);
   const row = getDurable(db, opts.userId, opts.memoryId);
   if (!row || row.revision !== opts.expectedRevision) return { marked: false };
-  if (row.superseded_by_id !== null) return { marked: false };
+  if (row.superseded_by_id !== null || row.classification >= 3 || row.encrypted !== 0) return { marked: false };
+  if (row.valid_to !== null && row.valid_to <= todayLocal()) return { marked: false };
+  if (isSuppressedByForget(db, opts.userId, { durableId: opts.memoryId })) return { marked: false };
   const now = opts.at ?? Date.now();
   const info = db.prepare(
     `UPDATE long_term_memories
        SET provenance = json_set(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END,
                                  '$.graphExtractedAt', ?), updated_at = ?
-     WHERE id = ? AND user_id = ? AND revision = ?`,
+     WHERE id = ? AND user_id = ? AND revision = ? AND ${GRAPH_UNSETTLED}`,
   ).run(now, now, opts.memoryId, opts.userId, opts.expectedRevision);
   return { marked: info.changes === 1 };
 }
@@ -1148,6 +1163,7 @@ export function closeDurable(
     actorId: string;
     supersededById?: number;
     provenancePatch?: Record<string, unknown>;
+    outcome?: { content: string; authorityBasis: string; evidence: DurableInput["evidence"] };
   },
 ): { closed: boolean; alreadyClosed: boolean } {
   requireReady(db);
@@ -1180,6 +1196,21 @@ export function closeDurable(
     ).run(validTo, opts.supersededById ?? null, provenance, now, opts.memoryId, opts.userId);
     if (info.changes !== 1) throw new Error("close lost the row");
     dropSourceDocuments(db, opts.userId, "durable", opts.memoryId);
+    if (opts.outcome) {
+      const { content, authorityBasis, evidence } = opts.outcome;
+      storeDurable(db, {
+        userId: opts.userId,
+        memoryType: "event",
+        content,
+        authority: "user_statement",
+        authorityBasis,
+        evidence,
+        applicabilityScope: JSON.parse(row.applicability_scope) as Record<string, unknown>,
+        classification: Math.max(row.classification, ...evidence.map((entry) => entry.classification)),
+        topic: row.topic,
+        actorId: opts.actorId,
+      });
+    }
   })();
   return { closed: true, alreadyClosed: false };
 }

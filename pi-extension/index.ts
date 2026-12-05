@@ -321,6 +321,8 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       );
       if (result.status === "failed") {
         warn(`memory capture failed for ${state.sessionId}: ${result.diagnostic.message}`);
+      } else {
+        for (const diagnostic of result.diagnostics ?? []) warn(diagnostic.message);
       }
     } catch (error: unknown) {
       warn(`memory capture failed for ${state.sessionId}: ${error instanceof Error ? error.message : String(error)}`);

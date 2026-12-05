@@ -38,6 +38,7 @@ import {
   normalizeTopic,
 } from "./personal-metadata.js";
 import type { ExecutionIdentity } from "./host-integration/types.js";
+import { MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL } from "./host-integration/shared-tools.js";
 import { OWNED_RECALL_CONTRACT, OWNED_PROFILE_BOUNDS, type OwnedRecallRequest } from "./owned-recall-contract.js";
 import {
   McpConnectionOwner, deriveIdempotencyKey, validateInstanceId, validatePrincipal,
@@ -89,16 +90,17 @@ const OPERATION_ID = z.string().min(1).max(128)
 // Permissive on values (every declared field optional, unknown fields kept
 // via catchall) so all value errors reach the handler and become bounded
 // validation_error envelopes. Gross type mismatches are rejected by the
-// SDK's protocol machinery before the handler runs.
+// SDK's protocol machinery before the handler runs. Zod metadata supplies the
+// canonical advertised JSON schema without changing handler admission.
 
 export const SdkRecallInput = z.object({
   profile: z.enum(["recall_normal", "recall_full"]).optional(),
   keywords: z.array(z.string()).optional(),
   text: z.string().optional(),
   limit: z.number().optional(),
-}).catchall(z.unknown());
+}).catchall(z.unknown()).meta(MEMORY_RECALL_TOOL.inputSchema);
 
-const SdkStoreInput = z.object({
+export const SdkStoreInput = z.object({
   text: z.string().optional(),
   memoryType: z.string().optional(),
   operationId: z.string().optional(),
@@ -112,7 +114,14 @@ const SdkStoreInput = z.object({
   importance: z.array(z.string()).optional(),
   classification: z.number().optional(),
   sealedLabel: z.string().optional(),
-}).catchall(z.unknown());
+}).catchall(z.unknown()).meta({
+  ...MEMORY_STORE_TOOL.inputSchema,
+  properties: {
+    ...(MEMORY_STORE_TOOL.inputSchema["properties"] as Record<string, unknown>),
+    operationId: { type: "string", minLength: 1, maxLength: 128 },
+  },
+  required: [...(MEMORY_STORE_TOOL.inputSchema["required"] as string[]), "operationId"],
+});
 
 const SdkEmptyInput = z.object({}).catchall(z.unknown()).optional();
 
@@ -133,11 +142,10 @@ const StrictStoreInput = z.object({
   operationId: OPERATION_ID,
   original: z.string().refine(NONBLANK, "original must be nonblank").optional(),
   emotionScore: z.number().int().min(-5).max(5),
-  emotionTags: z.array(z.string().refine(NONBLANK, "emotionTags must be nonblank"))
-    .max(MAX_EMOTION_TAGS).optional(),
-  emotionContext: z.string().min(1).max(MAX_EMOTION_CONTEXT_CHARS).optional(),
+  emotionTags: z.array(z.string()).max(MAX_EMOTION_TAGS).optional(),
+  emotionContext: z.string().max(MAX_EMOTION_CONTEXT_CHARS).optional(),
   confidence: z.number().int().min(1).max(5).default(3),
-  topic: z.string().min(1).max(MAX_TOPIC_CHARS).optional(),
+  topic: z.string().max(MAX_TOPIC_CHARS).optional(),
   keywords: z.array(z.string().refine(NONBLANK, "keywords must be nonblank").max(MAX_KEYWORD_CHARS))
     .max(MAX_KEYWORDS).optional(),
   importance: z.array(z.enum(IMPORTANCE_FLAGS as [string, ...string[]])).optional(),

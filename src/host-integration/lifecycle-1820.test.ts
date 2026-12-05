@@ -166,7 +166,7 @@ describe("#1820 delivery and citation lifecycle", () => {
     expect(buildRecallProjection(db, PRINCIPAL, { verifiedBackup: true }).ok).toBe(true);
     await lifecycle.prepareTurn({ identity: identity("react-exec"), prompt: "pairing sessions" });
 
-    const positive = lifecycle.react({ identity: identity("react-exec"), emojis: ["❤️"], supportRefs: [ref] });
+    const positive = lifecycle.react({ identity: identity("react-exec"), emojis: ["❤️"], supportRefs: [ref, ref] });
     expect(positive).toMatchObject({ status: "applied", applied: 1 });
     let row = db.prepare("SELECT emotion_score, cited_count, rejected_count FROM long_term_memories WHERE id = ?")
       .get(id) as { emotion_score: number; cited_count: number | null; rejected_count: number | null };

@@ -192,6 +192,7 @@ export function dispatchLifecycleCompleteTurn(
   lifecycleOwners: ReadonlySet<string>,
   sessionState: HostSessionStateStore,
   input: CompleteTurnInput,
+  onDurableCorrection?: () => void,
 ): AbmindMethodMap["private.lifecycleCompleteTurn"]["output"] {
   const gate = resolveLifecycleWriter(
     (input as { identity?: unknown }).identity,
@@ -204,7 +205,7 @@ export function dispatchLifecycleCompleteTurn(
       ? { status: "failed", diagnostic: { operation: "lifecycleCompleteTurn", code: gate.code, message: gate.message } }
       : { status: "skipped", reason: "not_owner" }) as unknown as AbmindMethodMap["private.lifecycleCompleteTurn"]["output"];
   }
-  return new HostMemoryLifecycle(manager, { writerId: gate.writerId, failOpen: false, sessionState }).completeTurn(input);
+  return new HostMemoryLifecycle(manager, { writerId: gate.writerId, failOpen: false, sessionState, onDurableCorrection }).completeTurn(input);
 }
 
 export function dispatchLifecycleObserveTool(
@@ -551,7 +552,8 @@ export const OPS_HANDLERS: {
   "system.capabilities": (deps) => dispatchCapabilities(deps.serviceInfo()),
   "private.lifecycleStartSession": (deps, input) => dispatchLifecycleStartSession(deps.manager, deps.context, deps.sessionState, deps.sleepCoordinator, input),
   "private.lifecyclePrepareTurn": (deps, input) => dispatchLifecyclePrepareTurn(deps.manager, deps.context, deps.sessionState, deps.sleepCoordinator, input),
-  "private.lifecycleCompleteTurn": (deps, input) => dispatchLifecycleCompleteTurn(deps.manager, deps.context, deps.lifecycleOwners, deps.sessionState, input),
+  "private.lifecycleCompleteTurn": (deps, input) =>
+    dispatchLifecycleCompleteTurn(deps.manager, deps.context, deps.lifecycleOwners, deps.sessionState, input, deps.onDurableCorrection),
   "private.lifecycleStore": (deps, input) => dispatchLifecycleStore(deps.manager, deps.context, input),
   "private.lifecycleObserve": (deps, input) => dispatchLifecycleObserve(deps.observationSink, input),
   "private.lifecycleCheckpoint": (deps, input) => dispatchLifecycleCheckpoint(deps.manager, deps.context, deps.lifecycleOwners, input),

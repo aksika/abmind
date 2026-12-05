@@ -516,6 +516,7 @@ export async function settleSleepProposals(
         ...(proposal.emotionContext !== undefined ? { emotionContext: proposal.emotionContext } : {}),
         ...(proposal.confidence !== undefined ? { confidence: proposal.confidence } : {}),
         ...(proposal.importanceFlags !== undefined ? { importanceFlags: proposal.importanceFlags } : {}),
+        ...(proposal.topic !== undefined ? { topic: proposal.topic } : {}),
         ...(proposal.keywords !== undefined ? { keywords: proposal.keywords } : {}),
       }], opts.actorId);
       promoted += results.length;

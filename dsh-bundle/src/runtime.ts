@@ -402,6 +402,8 @@ export class BundleRuntime {
       }, completeTurnKey(agent.session.id, turn)), "memory capture");
       if (result.status === "failed") {
         this.deps.logger.warn(`memory capture failed for ${agent.session.id} turn ${turn}: ${result.diagnostic.message}`);
+      } else {
+        for (const diagnostic of result.diagnostics ?? []) this.deps.logger.warn(diagnostic.message);
       }
     } catch (error: unknown) {
       this.fail(`memory capture failed for ${agent.session.id} turn ${turn}`, error);

@@ -39,6 +39,8 @@ export interface HostLifecycleOptions {
   /** Daemon-shared volatile session state. Absent keeps lifecycle calls
    * stateless (unit callers and older embeddings). */
   readonly sessionState?: import("./session-state.js").HostSessionStateStore;
+  /** Best-effort notification after a correction changes the durable projection. */
+  readonly onDurableCorrection?: (() => void) | undefined;
   /** Latest coordinator run, or null. Absent disables post-sleep refresh. */
   readonly lastSleepRun?: () => SleepMarkerRun | null;
 }

@@ -379,21 +379,9 @@ await runCliRaw(import.meta.url, {
             memoryId,
             ...(expectedRevision !== undefined ? { expectedRevision } : {}),
             actorId: `cli:personal:${owner}`,
+            ...(outcome ? { outcome: { content: outcome, authorityBasis: `owner CLI close of durable ${memoryId}`, evidence } } : {}),
           });
-          if (outcome) {
-            store.storePersonalDurable({
-              userId: owner,
-              memoryType: "event",
-              content: outcome,
-              authority: "user_statement",
-              authorityBasis: `owner CLI close of durable ${memoryId}`,
-              applicabilityScope: JSON.parse(current.applicability_scope) as Record<string, unknown>,
-              evidence,
-              classification: current.classification,
-              ...(current.topic ? { topic: current.topic } : {}),
-              actorId: `cli:personal:${owner}`,
-            });
-          }
+          if (outcome && !result.alreadyClosed) await notifyRecallVectorDaemon(memoryDir);
           console.log(JSON.stringify({ ok: true, result }));
         } catch (err) {
           console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));

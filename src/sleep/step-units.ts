@@ -500,6 +500,7 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
     scratch.vars.LEARNING_MERGES = learning.mergeSection;
     scratch.vars.LEARNING_GRAPH = learning.graphSection;
     scratch.vars.LEARNING_OUTCOMES = learning.outcomeSection;
+    snapshot.learning = learning;
     for (const id of learning.shownIds) {
       const revisions = snapshotRevisions(memDb, primaryUserId, [id]);
       const revision = revisions.get(id);
@@ -937,7 +938,7 @@ async function finishContradiction(ctx: StepUnitContext, _response: string): Pro
         opId: `${ctx.runId}/${ctx.stepName}/relate-settle-${id}-${row.revision}`,
         op: "relate",
         disposition: marked.marked ? "accepted" : "declined",
-        reason: marked.marked ? "graph extraction settled for this run" : "row changed or became ineligible before settlement",
+        reason: marked.marked ? "graph extraction settled for this run" : "row already settled or no longer eligible",
         memoryId: id,
         at: ctx.now(),
       });

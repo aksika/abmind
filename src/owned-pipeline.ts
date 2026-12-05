@@ -850,14 +850,19 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
     const provisionalDurables = pass1.filter((c) => c.kind === "db" && c.layer === "durable" && c.recordId !== undefined);
     const topicSql = req.filters.topic !== undefined ? " AND topic = ?" : "";
     const topicParams = req.filters.topic !== undefined ? [req.filters.topic.trim().toLowerCase()] : [];
+    const scopeSql = req.filters.scope !== undefined
+      ? ` AND (applicability_scope = ? OR applicability_scope = '{"scope":"general"}')`
+      : "";
+    const scopeParams = req.filters.scope !== undefined ? [JSON.stringify({ scope: req.filters.scope })] : [];
     for (const item of provisionalDurables.slice(0, req.maxItems)) {
       const recordId = item.recordId as number;
       const exceptions = req.db.prepare(
         `SELECT id, revision, content, content_original, authority, applicability_scope, evidence FROM long_term_memories
-         WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND id != ?
+         WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= ? AND encrypted = 0 AND id != ?
+         AND (valid_from IS NULL OR valid_from <= date('now','localtime'))
          AND (valid_to IS NULL OR valid_to > date('now','localtime'))
-         AND json_valid(provenance) AND json_extract(provenance, '$.scopedExceptionOf') = ?${topicSql} LIMIT 4`,
-      ).all(req.owner, recordId, recordId, ...topicParams) as Array<{
+         AND json_valid(provenance) AND json_extract(provenance, '$.scopedExceptionOf') = ?${topicSql}${scopeSql} LIMIT 4`,
+      ).all(req.owner, ceiling, recordId, recordId, ...topicParams, ...scopeParams) as Array<{
         id: number; revision: number; content: string; content_original: string | null;
         authority: string; applicability_scope: string; evidence: string;
       }>;
@@ -882,10 +887,11 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
       if (scopeRow && requiredExtras.length < 8) {
         const rivals = req.db.prepare(
           `SELECT id, revision, content, content_original, authority, applicability_scope, evidence FROM long_term_memories
-           WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND id != ?
+           WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= ? AND encrypted = 0 AND id != ?
+           AND (valid_from IS NULL OR valid_from <= date('now','localtime'))
            AND (valid_to IS NULL OR valid_to > date('now','localtime'))
            AND applicability_scope = ? AND authority IN ('user_statement', 'confirmed_decision')${topicSql} LIMIT 4`,
-        ).all(req.owner, recordId, scopeRow.applicability_scope, ...topicParams) as Array<{
+        ).all(req.owner, ceiling, recordId, scopeRow.applicability_scope, ...topicParams) as Array<{
           id: number; revision: number; content: string; content_original: string | null;
           authority: string; applicability_scope: string; evidence: string;
         }>;
@@ -1401,7 +1407,7 @@ async function enrichSelected(
       const topicKey = src.topic?.trim().toLowerCase() ?? "";
       let trend: string | null = null;
       if (topicKey) {
-        if (!trendByTopic.has(topicKey)) trendByTopic.set(topicKey, durableTrend(req.db, req.owner, topicKey));
+        if (!trendByTopic.has(topicKey)) trendByTopic.set(topicKey, durableTrend(req.db, req.owner, topicKey, req.filters));
         trend = trendByTopic.get(topicKey) ?? null;
       }
       const prefix = renderDurableMetadataPrefix({

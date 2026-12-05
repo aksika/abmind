@@ -97,6 +97,31 @@ describe("#1980 lifecycle corrections and reactions", () => {
     expect(JSON.parse(row.evidence)[0]).toMatchObject({ kind: "user_message", ref: expect.stringMatching(/^messages:/) });
   });
 
+  it("uses the current execution's checkpoint when another turn repeats the same words", async () => {
+    const { id, ref } = await store("User prefers tabs");
+    const user = { content: "No, I use spaces" };
+    const checkpoint = lifecycle.checkpoint({
+      identity: identity(),
+      messages: [{ role: "user", ...user }],
+    });
+    expect(checkpoint.status).toBe("checkpointed");
+    lifecycle.completeTurn({
+      identity: identity({ executionId: "another-turn" }),
+      turn: { kind: "user" },
+      user,
+    });
+    lifecycle.correct({ identity: identity(), ref, action: "correct", text: "User prefers spaces" });
+    lifecycle.completeTurn({
+      identity: identity(),
+      turn: { kind: "user" },
+      user,
+      assistant: { content: "Noted" },
+    });
+    const row = getMemoryDb(mm)!.prepare("SELECT evidence FROM long_term_memories WHERE id = ?").get(id) as { evidence: string };
+    if (checkpoint.status !== "checkpointed") throw new Error("owner checkpoint failed");
+    expect(JSON.parse(row.evidence)[0]).toMatchObject({ ref: `messages:${checkpoint.messageIds[0]}` });
+  });
+
   it("applies a scope correction as an exception and carries the metadata forward", async () => {
     const { id, ref } = await store("User prefers tea");
     lifecycle.correct({ identity: identity(), ref, action: "scope", scope: { scope: "work" } });
