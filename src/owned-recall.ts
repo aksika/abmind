@@ -153,6 +153,7 @@ export interface OwnedRecallOptions {
   readonly wikiAllowed?: boolean;
   /** Test seam; production uses `$ABMIND_HOME/topics`. */
   readonly wikiTopicsDir?: string;
+  readonly wikiStateDir?: string;
 }
 
 /**
@@ -397,7 +398,7 @@ export async function ownedRecall(
 
   // #1972: wiki pages are an explicit normal/full stage. Fast does zero wiki
   // work. A missing or ambiguous wiki is an omission, never a recall failure.
-  const wikiTopicsDir = opts?.wikiTopicsDir ?? join(abmindHome(), "topics");
+  let wikiTopicsDir: string | undefined;
   const wikiCeiling = request.filters?.classificationCeiling ?? 2;
   let wikiItems: OwnedPipelineItem[] = [];
   if (request.profile === "recall_fast") {
@@ -411,18 +412,22 @@ export async function ownedRecall(
     omissionReasons.push("wiki-stage-deadline");
   } else {
     try {
+      wikiTopicsDir = opts?.wikiTopicsDir ?? join(abmindHome(), "topics");
       const wiki = searchWikiForRecall({
         topicsDir: wikiTopicsDir,
+        stateDir: opts?.wikiStateDir,
         principal,
         ...(request.wikiTopic !== undefined ? { selector: request.wikiTopic } : {}),
         query: anchor,
         keywords: explicitKeywords,
         deadlineAt: startedAt + effective.deadlineMs,
+        excludeRefKeys,
+        evidence: { db, generation },
       });
       wikiItems = wiki.items.map((item) => ({
         key: item.key,
         ref: item.ref,
-        docId: null,
+        docId: item.docId,
         excerpt: item.excerpt,
         authority: item.authority,
         scope: item.scope,
@@ -461,13 +466,17 @@ export async function ownedRecall(
   // after every external await. A changed source is omitted, never
   // substituted; late completions can never publish.
   const items: OwnedPacketItem[] = [];
+  const seen = new Set<string>();
   const memoryDir = getMemoryDir(manager);
   for (const item of pipelineItems) {
+    const key = ownedRefKey(item.ref);
+    if (seen.has(key)) continue;
     const problem = recheckItemForPublication(db, principal, item, memoryDir, wikiTopicsDir);
     if (problem !== null) {
       omissionReasons.push(problem);
       continue;
     }
+    seen.add(key);
     items.push({
       ref: item.ref,
       ...(item.docId !== null ? { docId: item.docId } : {}),
@@ -599,12 +608,14 @@ function recheckItemForPublication(
   principal: string,
   item: OwnedPipelineItem,
   memoryDir: string | null,
-  wikiTopicsDir: string,
+  wikiTopicsDir: string | undefined,
 ): string | null {
   const ref = item.ref;
   if (ref.kind === "artifact") {
     if (ref.artifact.startsWith("topics/")) {
-      return recheckWikiArtifact(wikiTopicsDir, principal, ref.artifact, ref.contentVersion);
+      return wikiTopicsDir === undefined
+        ? "source-withheld: wiki recall unavailable"
+        : recheckWikiArtifact(wikiTopicsDir, principal, ref.artifact, ref.contentVersion);
     }
     // Artifact evidence revalidates against the file: it must still exist
     // under the canonical summary roots with matching owner provenance and

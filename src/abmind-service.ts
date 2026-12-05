@@ -306,6 +306,8 @@ export class AbmindService {
     method?: K,
   ): boolean {
     if (method === "operator.requestRecallVectors" && context.authenticatedBy === "signed_peer") return false;
+    if ((method === "private.wikiApprove" || method === "private.wikiPending")
+      && (context.authenticatedBy !== "local_peer" || context.role !== "local_user")) return false;
     if (!context.grantedDomains.has(entry.domain)) return false;
     if (context.allowedMethods && method && !context.allowedMethods.has(method)) return false;
     return !entry.capability || context.capabilities?.has(entry.capability) === true;

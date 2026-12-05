@@ -88,7 +88,7 @@ export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess):
           case "wiki_read": {
             const result = await handleWikiReadTool(params, { client, identity });
             text = result.ok
-              ? `[wiki ${result.result.topic}/${result.result.page} version ${result.result.version}]\n\n${result.result.content}${citationNote(result.result.citations)}`
+              ? `[wiki ${result.result.topic}/${result.result.page} version ${result.result.version}]\n${result.result.incomplete ? "[wiki operation incomplete]\n" : ""}\n${result.result.content}${citationNote(result.result.citations)}`
               : `${result.code}: ${result.message}`;
             break;
           }

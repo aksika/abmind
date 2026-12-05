@@ -86,7 +86,14 @@ describe("wiki session offers", () => {
       changes: [{ page: "pages/digest.md", content: "# Digest\n" }],
       episodeRefs: [`db:episode:${episodeId}:${OWNER}:${version}`],
     });
-    store.approve({ identity: { principal: OWNER, origin: "owner_cli" }, operationId: staged.operationId, approve: true });
+    const pending = store.pending({ identity: { principal: OWNER, origin: "owner_cli" }, operationId: staged.operationId }).operations[0];
+    if (!pending) throw new Error("pending operation missing");
+    store.approve({
+      identity: { principal: OWNER, origin: "owner_cli" },
+      operationId: staged.operationId,
+      approve: true,
+      previewVersion: pending.previewVersion,
+    });
     const second = await lifecycle.startSession({ identity: identity(), maxChars: 4000 });
     expect(second.ok).toBe(true);
     if (!second.ok) throw new Error("start failed");

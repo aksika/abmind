@@ -9,10 +9,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
-  existsSync,
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
+  openSync,
+  readSync,
   readdirSync,
   renameSync,
   unlinkSync,
@@ -44,7 +47,10 @@ export function wikiTopicDir(topicsDir: string, topic: string): string {
   if (!WIKI_TOPIC_ID_RE.test(topic)) {
     throw new WikiStoreError("invalid", `invalid topic id "${topic}"`);
   }
-  return join(topicsDir, topic);
+  assertNotSymlink(topicsDir);
+  const path = join(topicsDir, topic);
+  assertNotSymlink(path);
+  return path;
 }
 
 export function ensurePrivateDir(path: string): void {
@@ -57,16 +63,24 @@ export function ensurePrivateDir(path: string): void {
   }
 }
 
+function assertNotSymlink(path: string): boolean {
+  try {
+    if (lstatSync(path).isSymbolicLink()) {
+      throw new WikiStoreError("invalid", "symlink path component refused");
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
 function assertNoSymlinkComponent(root: string, rel: string): void {
   let current = resolve(root);
   for (const part of rel.split("/")) {
     if (part === "") continue;
     current = join(current, part);
-    if (!existsSync(current)) return;
-    const stat = lstatSync(current);
-    if (stat.isSymbolicLink()) {
-      throw new WikiStoreError("invalid", `symlink path component refused: ${rel}`);
-    }
+    if (!assertNotSymlink(current)) return;
   }
 }
 
@@ -92,11 +106,12 @@ export function validateTopicPath(page: string, opts?: { allowRaw?: boolean; all
       throw new WikiStoreError("invalid", `invalid page path "${page}"`);
     }
   }
-  if (parts[0] === "log.md" && opts?.allowLog !== true) {
+  const rootName = parts[0]?.toLowerCase();
+  if (rootName === "log.md" && opts?.allowLog !== true) {
     throw new WikiStoreError("invalid", "log.md is daemon-owned");
   }
-  if (parts[0] === "raw") {
-    if (opts?.allowRaw !== true) throw new WikiStoreError("invalid", "raw/ is admitted through source ingestion");
+  if (rootName === "raw") {
+    if (opts?.allowRaw !== true || parts[0] !== "raw") throw new WikiStoreError("invalid", "raw/ is admitted through source ingestion");
     if (parts.length !== 2 || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|txt)$/u.test(parts[1] ?? "")) {
       throw new WikiStoreError("invalid", "raw source must be one .md or .txt file");
     }
@@ -122,10 +137,22 @@ export function resolveTopicFile(topicsDir: string, topic: string, page: string,
 }
 
 export function readTopicFile(path: string, maxBytes = WIKI_MAX_READ_BYTES): string {
-  const stat = lstatSync(path);
-  if (!stat.isFile()) throw new WikiStoreError("invalid", "wiki path is not a file");
-  if (stat.size > maxBytes) throw new WikiStoreError("too_large", `wiki file exceeds ${maxBytes} bytes`);
-  return readFileSync(path, "utf-8");
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new WikiStoreError("invalid", "wiki path is not a file");
+    if (stat.size > maxBytes) throw new WikiStoreError("too_large", `wiki file exceeds ${maxBytes} bytes`);
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0) return bytes.toString("utf8", 0, offset);
+      offset += count;
+    }
+    throw new WikiStoreError("conflict", "wiki file changed during read");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function hashWikiContent(content: string): string {
@@ -134,9 +161,9 @@ export function hashWikiContent(content: string): string {
 
 export function atomicWriteWikiFile(path: string, content: string): string {
   ensurePrivateDir(dirname(path));
-  const temp = join(dirname(path), `.${randomUUID().slice(0, 8)}.tmp`);
+  const temp = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
-    writeFileSync(temp, content, { encoding: "utf-8", mode: 0o600 });
+    writeFileSync(temp, content, { encoding: "utf-8", mode: 0o600, flag: "wx" });
     try {
       chmodSync(temp, 0o600);
     } catch {
@@ -145,6 +172,7 @@ export function atomicWriteWikiFile(path: string, content: string): string {
     renameSync(temp, path);
     return hashWikiContent(content);
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw err;
     try {
       unlinkSync(temp);
     } catch {

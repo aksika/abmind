@@ -55,6 +55,6 @@ describe("shipped memory-tools guidance (#1977)", () => {
     expect(template).toContain("`wiki_write`");
     expect(template).toContain("abmind wiki approve");
     expect(template).toContain("schema.md");
-    expect(template).toContain("Never claim staged bytes");
+    expect(template.replace(/\s+/gu, " ")).toContain("Never claim staged bytes were saved");
   });
 });

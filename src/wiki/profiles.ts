@@ -5,8 +5,7 @@
  * no profile, so built-in grouping always remains available.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readTopicFile, resolveTopicFile } from "./paths.js";
 import {
   WIKI_BUILTIN_LABELS,
   WIKI_MAX_DECLARED_PROFILES,
@@ -41,15 +40,15 @@ export function readDeclaredTopicProfiles(topicsDir: string, owner?: string): De
     if (profiles.length >= WIKI_MAX_DECLARED_PROFILES) break;
     if (owner !== undefined && meta.owner !== null && meta.owner !== owner) continue;
     if (WIKI_BUILTIN_LABELS.has(meta.topic) || labels.has(meta.topic)) continue;
-    let description = meta.profile ?? "";
-    if (description.trim() === "") {
-      try {
-        description = firstParagraph(readFileSync(join(meta.path, "index.md"), "utf-8").slice(0, 8192));
-      } catch {
-        // A topic without an index still contributes its title; an unreadable
-        // one contributes no profile rather than failing the sleep pass.
-      }
+    let summary: string;
+    try {
+      const index = resolveTopicFile(topicsDir, meta.topic, "index.md");
+      summary = firstParagraph(readTopicFile(index.path, 64 * 1024));
+    } catch {
+      // Isolate unreadable topic metadata from the built-in profile snapshot.
+      continue;
     }
+    const description = [...new Set([meta.profile ?? "", summary])].filter(Boolean).join(" ");
     const prefix = description.toLocaleLowerCase().startsWith(meta.title.toLocaleLowerCase()) ? "" : `${meta.title}. `;
     const normalized = `${prefix}${description}`.replace(/\s+/gu, " ").trim().slice(0, WIKI_MAX_PROFILE_CHARS);
     if (normalized.length === 0) continue;

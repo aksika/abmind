@@ -520,7 +520,7 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   "private.wikiRead": { domain: "private", mutation: "read", maxInputBytes: 4096, maxOutputBytes: 131072 },
   "private.wikiSearch": { domain: "private", mutation: "read", maxInputBytes: 8192, maxOutputBytes: 131072 },
   "private.wikiWrite": { domain: "private", mutation: "mutate", maxInputBytes: 262144, maxOutputBytes: 65536 },
-  "private.wikiPending": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 131072 },
+  "private.wikiPending": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: RESPONSE_MAX_BYTES },
   "private.wikiApprove": { domain: "private", mutation: "mutate", maxInputBytes: 2048, maxOutputBytes: 65536 },
 
   // ── Sleep service (#1381, system domain with capability gates) ─────────────

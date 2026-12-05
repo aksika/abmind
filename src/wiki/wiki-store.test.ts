@@ -31,6 +31,12 @@ function identity(origin = "main", principal = OWNER) {
   return { principal, origin, conversation: "conv-1", execution: "exec-1", generation: 0 };
 }
 
+function previewVersion(operationId: string): string {
+  const operation = store.pending({ identity: identity(), operationId }).operations[0];
+  if (!operation) throw new Error("pending operation missing");
+  return operation.previewVersion;
+}
+
 function newDb(): { db: ReturnType<typeof initializeDatabase>; memoryDir: string } {
   const memoryDir = join(root, "memory");
   mkdirSync(memoryDir, { recursive: true });
@@ -129,7 +135,14 @@ describe("topic vault", () => {
     ).get(episodeId) as { topic: string; outcomes: string | null; unresolved: string | null; evidence_excerpts: string };
     const version = episodeSourceVersion(row.topic, row.outcomes, row.unresolved, row.evidence_excerpts);
     const body = `# Cited claim\n\nThe ferry runs at nine. Source: db:episode:${episodeId}:${OWNER}:${version}\n`;
-    store.write({ identity: identity(), topic, changes: [{ page: "pages/cited.md", content: body }] });
+    const staged = store.write({ identity: identity(), topic, changes: [{ page: "pages/cited.md", content: body }] });
+    expect(staged.status).toBe("pending_approval");
+    store.approve({
+      identity: identity("owner_cli"),
+      operationId: staged.operationId,
+      approve: true,
+      previewVersion: previewVersion(staged.operationId),
+    });
     const before = store.read({ identity: identity(), topic, page: "pages/cited.md" }, db);
     expect(before.citations).toEqual([{ ref: `db:episode:${episodeId}:${OWNER}:${version}`, status: "available" }]);
     db.prepare("DELETE FROM short_term_memories WHERE id = ?").run(episodeId);
@@ -203,6 +216,7 @@ describe("staged approval and filing", () => {
       identity: identity("owner_cli"),
       operationId: staged.operationId!,
       approve: true,
+      previewVersion: previewVersion(staged.operationId!),
     });
     expect(approved.status).toBe("applied");
     expect(store.read({ identity: identity(), topic, page: "pages/digest.md" }).content).toContain("Claim");
@@ -235,7 +249,7 @@ describe("staged approval and filing", () => {
     });
     expect(staged.status).toBe("pending_approval");
     expect(store.pending({ identity: identity() }).operations).toHaveLength(1);
-    store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true });
+    store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true, previewVersion: previewVersion(staged.operationId!) });
     expect(readFileSync(join(topicsDir, topic, "raw/paper.md"), "utf8")).toContain("supplied paper");
   });
 
@@ -250,12 +264,34 @@ describe("staged approval and filing", () => {
       liveExchange: { conversation: "conv-1", generation: 0, execution: "exec-1" },
     });
     expect(staged.status).toBe("pending_approval");
-    const approved = store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true });
+    const approved = store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true, previewVersion: previewVersion(staged.operationId!) });
     expect(approved.status).toBe("pending_episode");
+    expect(store.attachLiveFiling(identity(), [101, 102])).toBe(1);
     const episodeId = insertEpisode(db, topic, [101, 102], now - 1000, now + 1000);
     expect(store.promoteLiveFilings(db)).toBe(1);
     expect(store.read({ identity: identity(), topic, page: "log.md" }).content).toContain(`"episodes":[${episodeId}]`);
     expect(store.buildSessionOffer(db).topics).toHaveLength(0);
+    db.close();
+  });
+
+  it("carries message ids attached before approval into the live filing", () => {
+    const { db } = newDb();
+    const { topic } = store.declareTopic({ identity: identity(), title: "Pre-approval live" });
+    const now = Date.now();
+    const staged = store.write({
+      identity: identity(),
+      topic,
+      changes: [{ page: "pages/thread.md", content: "# Thread\n\nDomain summary.\n" }],
+      liveExchange: { conversation: "conv-1", generation: 0, execution: "exec-1" },
+    });
+    expect(staged.status).toBe("pending_approval");
+    expect(store.attachLiveFiling(identity(), [401, 402])).toBe(1);
+    expect(store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true, previewVersion: previewVersion(staged.operationId!) }).status).toBe("pending_episode");
+    insertEpisode(db, topic, [403, 404], now - 100, now + 100);
+    expect(store.promoteLiveFilings(db)).toBe(0);
+    const episodeId = insertEpisode(db, topic, [401, 402], now - 1000, now + 1000);
+    expect(store.promoteLiveFilings(db)).toBe(1);
+    expect(store.read({ identity: identity(), topic, page: "log.md" }).content).toContain(`"episodes":[${episodeId}]`);
     db.close();
   });
 
@@ -277,7 +313,7 @@ describe("staged approval and filing", () => {
       changes: [{ page: "pages/other.md", content: "# Other\n" }],
       episodeRefs: [ref],
     });
-    store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true });
+    store.approve({ identity: identity("owner_cli"), operationId: staged.operationId!, approve: true, previewVersion: previewVersion(staged.operationId!) });
     expect(store.buildSessionOffer(db).topics).toHaveLength(0);
     db.close();
   });

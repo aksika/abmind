@@ -42,7 +42,6 @@ import {
 import {
   WIKI_BUILTIN_LABELS,
   WIKI_LIVE_FILING_TTL_MS,
-  WIKI_LIVE_MATCH_WINDOW_MS,
   WIKI_MAX_CHANGES,
   WIKI_MAX_FILES,
   WIKI_MAX_OFFER_EPISODES,
@@ -122,6 +121,9 @@ interface PendingOperation {
   readonly summary: string | null;
   readonly fingerprint: string;
   approved: boolean;
+  publicationStarted?: boolean;
+  /** Persisted message ids attached while approval is still pending. */
+  liveMessageIds?: readonly number[];
 }
 
 export interface WikiStoreOptions {
@@ -152,40 +154,35 @@ function topicTitleFromSchema(text: string, fallback: string): string {
 }
 
 function lineField(text: string, name: string): string | null {
-  const match = new RegExp(`^${name}:\\s*(.+)$`, "mu").exec(text);
+  const match = new RegExp(`^${name}:[ \\t]*(.+)$`, "mu").exec(text);
   const value = match?.[1]?.trim() ?? "";
   return value.length > 0 ? value : null;
 }
 
 export function readTopicMeta(topicsDir: string, topic: string): WikiTopicMeta | null {
   if (!isWikiTopicId(topic)) return null;
-  const path = join(topicsDir, topic);
-  let stat;
   try {
-    stat = lstatSync(path);
+    const schemaFile = resolveTopicFile(topicsDir, topic, SCHEMA_FILE);
+    const schema = readTopicFile(schemaFile.path, WIKI_MAX_PAGE_BYTES);
+    const owner = lineField(schema, "Owner");
+    if (owner === null) return null;
+    return {
+      topic,
+      title: topicTitleFromSchema(schema, topic),
+      profile: lineField(schema, "Profile"),
+      owner,
+      path: schemaFile.topicDir,
+    };
   } catch {
+    // Missing or malformed declarations cannot establish topic ownership.
     return null;
   }
-  if (!stat.isDirectory()) return null;
-  let schema = "";
-  try {
-    schema = readFileSync(join(path, SCHEMA_FILE), "utf-8").slice(0, 16 * 1024);
-  } catch {
-    // A topic created by direct editing may not have a schema yet; the folder
-    // id remains a usable title and the owner is implicit in the private tree.
-  }
-  return {
-    topic,
-    title: topicTitleFromSchema(schema, topic),
-    profile: lineField(schema, "Profile"),
-    owner: lineField(schema, "Owner"),
-    path,
-  };
 }
 
 export function listTopicMetas(topicsDir: string): WikiTopicMeta[] {
   let entries;
   try {
+    if (!lstatSync(topicsDir).isDirectory()) return [];
     entries = readdirSync(topicsDir, { withFileTypes: true });
   } catch {
     return [];
@@ -272,7 +269,7 @@ function normalizeProfile(profile: string | undefined): string | null {
 
 function assertSchemaOwner(content: string, principal: string): void {
   const owner = lineField(content, "Owner");
-  if (owner !== null && owner !== principal) {
+  if (owner !== principal) {
     throw new WikiStoreError("unauthorized", "schema.md owner does not match the wiki principal");
   }
 }
@@ -290,17 +287,27 @@ function renderPreview(operation: PendingOperation): string {
   if (operation.source !== null) {
     lines.push("", `--- raw/${operation.source.filename} ---`, operation.source.content);
   }
-  const joined = redactSecrets(lines.join("\n"));
-  return joined.length <= 256 * 1024 ? joined : `${joined.slice(0, 256 * 1024)}\n[preview truncated]`;
+  if (operation.summary !== null) lines.push("", `Change log summary: ${operation.summary}`);
+  return lines.join("\n");
+}
+
+function previewVersion(operation: PendingOperation, preview: string): string {
+  return hashWikiContent(JSON.stringify([
+    operation.operationId, operation.principal, operation.topic, operation.createdAt,
+    operation.fingerprint, preview, operation.episodeRefs,
+    ...operation.changes.map(({ expectedVersion }) => expectedVersion),
+    ...operation.removals.map(({ expectedVersion }) => expectedVersion),
+  ]));
 }
 
 function fingerprintOf(input: {
   changes: readonly WikiChange[];
   removals: readonly WikiRemoval[];
   source: WikiSourceInput | null;
-  episodes: readonly number[];
+  episodeRefs: readonly string[];
   live: WikiLiveExchange | null;
   summary: string | null;
+  identity: WikiIdentity;
 }): string {
   return hashWikiContent(JSON.stringify({
     changes: input.changes.map((change) => ({
@@ -313,15 +320,16 @@ function fingerprintOf(input: {
       expectedVersion: removal.expectedVersion ?? null,
     })),
     source: input.source,
-    episodes: input.episodes,
+    episodeRefs: input.episodeRefs,
     live: input.live,
     summary: input.summary,
+    session: [input.identity.host, input.identity.conversation, input.identity.generation ?? 0, input.identity.execution],
   }));
 }
 
 const EPISODE_REF_RE = /db:episode:[1-9]\d*:[^\s]+?:[a-f0-9]{64}/gu;
 
-function citationStatuses(
+export function citationStatuses(
   content: string,
   db: Database.Database,
   owner: string,
@@ -335,8 +343,8 @@ function citationStatuses(
       continue;
     }
     const row = db.prepare(
-      "SELECT user_id, classification, topic, outcomes, unresolved, evidence_excerpts FROM short_term_memories WHERE id = ?",
-    ).get(parsed.episodeId) as
+      "SELECT user_id, classification, topic, outcomes, unresolved, evidence_excerpts FROM short_term_memories WHERE id = ? AND user_id = ?",
+    ).get(parsed.episodeId, owner) as
       | { user_id: string; classification: number; topic: string; outcomes: string | null; unresolved: string | null; evidence_excerpts: string }
       | undefined;
     if (row === undefined) {
@@ -358,6 +366,11 @@ function citationStatuses(
     out.push({ ref, status: "available" });
   }
   return out;
+}
+
+export function markUnavailableWikiCitations(text: string, db: Database.Database, owner: string): string {
+  const statuses = new Map(citationStatuses(text, db, owner).map(({ ref, status }) => [ref, status]));
+  return text.replace(EPISODE_REF_RE, (ref) => statuses.get(ref) === "available" ? ref : `${ref} [citation unavailable]`);
 }
 
 export class WikiStore {
@@ -393,7 +406,9 @@ export class WikiStore {
       return { status: "exists", topic, title: existing.title, path: existing.path };
     }
     const profile = normalizeProfile(input.profile) ?? `${title}. Declared research topic.`;
-    const meta: WikiTopicMeta = { topic, title, profile, owner: this.owner, path: wikiTopicDir(this.topicsDir, topic) };
+    const path = wikiTopicDir(this.topicsDir, topic);
+    if (existsSync(path)) throw new WikiStoreError("conflict", "existing topic directory has no valid declaration");
+    const meta: WikiTopicMeta = { topic, title, profile, owner: this.owner, path };
     ensurePrivateDir(meta.path);
     ensurePrivateDir(join(meta.path, "pages"));
     ensurePrivateDir(join(meta.path, "raw"));
@@ -424,7 +439,7 @@ export class WikiStore {
     };
   }
 
-  search(input: WikiSearchInput): WikiSearchResult {
+  search(input: WikiSearchInput, db?: Database.Database): WikiSearchResult {
     this.assertPrincipal(input.identity);
     const query = input.query.trim();
     if (query.length === 0 || query.length > 4096) throw new WikiStoreError("invalid", "search query must be non-empty");
@@ -434,13 +449,16 @@ export class WikiStore {
       ? this.listTopics()
       : [this.requireTopic(input.topic)];
     const matches: Array<WikiSearchResult["matches"][number] & { score: number }> = [];
+    const incomplete = this.incompleteTopics();
     for (const meta of metas) {
+      if (incomplete.has(meta.topic)) continue;
       const files = listWikiFiles(meta.path, WIKI_MAX_FILES).filter((file) =>
         file === INDEX_FILE || file === "synthesis.md" || file === "open-questions.md" || file.startsWith("pages/"));
       for (const file of files) {
         let content: string;
         try {
-          content = readTopicFile(join(meta.path, file), WIKI_MAX_SEARCH_PAGE_BYTES);
+          const path = resolveTopicFile(this.topicsDir, meta.topic, file).path;
+          content = readTopicFile(path, WIKI_MAX_SEARCH_PAGE_BYTES);
         } catch {
           continue;
         }
@@ -463,14 +481,19 @@ export class WikiStore {
       }
     }
     matches.sort((a, b) => b.score - a.score || a.topic.localeCompare(b.topic) || a.page.localeCompare(b.page));
-    return { matches: matches.slice(0, limit).map(({ score: _score, ...match }) => match) };
+    return { matches: matches.slice(0, limit).map(({ score: _score, ...match }) => ({
+      ...match,
+      ...(db === undefined ? {} : { excerpt: markUnavailableWikiCitations(match.excerpt, db, this.owner) }),
+    })) };
   }
 
-  write(input: WikiWriteInput): WikiWriteResult {
+  write(input: WikiWriteInput, revalidate?: (episodeRefs: readonly string[]) => void): WikiWriteResult {
     this.assertPrincipal(input.identity);
     const meta = this.requireTopic(input.topic);
     const operationId = input.operationId ?? randomUUID();
     if (!WIKI_OPERATION_ID_RE.test(operationId)) throw new WikiStoreError("invalid", "invalid operationId");
+    const recorded = this.recordedResult(meta, operationId);
+    if (recorded !== null) return recorded;
     const existing = this.loadOperation(operationId);
     if (existing !== null) {
       if (existing.principal !== this.owner) throw new WikiStoreError("unauthorized", "operation belongs to another owner");
@@ -479,20 +502,16 @@ export class WikiStore {
       if (fingerprint !== existing.fingerprint) {
         throw new WikiStoreError("conflict", `operationId ${operationId} is already staged with different bytes`);
       }
-      return this.continueOperation(existing);
+      if (existing.status === "pending") return this.pendingResult(existing);
+      revalidate?.(existing.episodeRefs);
+      return this.applyOperation(existing);
     }
-    if (hasWikiOperationRecord(meta.path, operationId)) {
-      const pending = hasWikiOperationRecord(meta.path, operationId, "pending-episode");
-      return {
-        status: pending ? "pending_episode" : "applied",
-        operationId,
-        topic: meta.topic,
-        message: pending ? "live filing is waiting for its episode" : "operation already completed",
-      };
+    const changes = this.prepareChanges(input.changes ?? []);
+    const removals = this.prepareRemovals(input.removals ?? []);
+    const changed = new Set(changes.map(({ page }) => page.toLowerCase()));
+    if (removals.some(({ page }) => changed.has(page.toLowerCase()))) {
+      throw new WikiStoreError("invalid", "a page cannot be changed and removed in the same operation");
     }
-
-    const changes = this.prepareChanges(meta, input.changes ?? []);
-    const removals = this.prepareRemovals(meta, input.removals ?? []);
     const source = input.source === undefined ? null : this.prepareSource(input.source);
     const episodeRefs = (input.episodeRefs ?? []).map((ref) => ref.trim()).filter((ref) => ref.length > 0);
     const episodes: number[] = [];
@@ -501,7 +520,6 @@ export class WikiStore {
       if (parsed === null) throw new WikiStoreError("invalid", `invalid episode ref: ${ref}`);
       episodes.push(parsed.episodeId);
     }
-    if (new Set(episodes).size !== episodes.length) throw new WikiStoreError("invalid", "duplicate episode refs");
     const live = input.liveExchange === undefined ? null : this.prepareLive(input.liveExchange);
     if (live !== null) {
       if (input.identity.conversation === undefined || live.conversation !== input.identity.conversation) {
@@ -510,7 +528,7 @@ export class WikiStore {
       if ((live.generation ?? 0) !== (input.identity.generation ?? 0)) {
         throw new WikiStoreError("unauthorized", "live exchange generation does not match the current session");
       }
-      if (live.execution !== undefined && input.identity.execution !== undefined && live.execution !== input.identity.execution) {
+      if (!input.identity.execution || live.execution !== input.identity.execution) {
         throw new WikiStoreError("unauthorized", "live exchange execution does not match the current turn");
       }
     }
@@ -539,6 +557,26 @@ export class WikiStore {
         message: stagedConflict.message,
       };
     }
+    // An inline citation is evidence even when the caller omits episodeRefs.
+    // Retained citations stay as provenance and can be edited after a source disappears.
+    const sourceRefs = new Set<string>(episodeRefs);
+    for (const change of changes) {
+      const refs: string[] = change.content.match(EPISODE_REF_RE) ?? [];
+      if (refs.length === 0) continue;
+      const path = resolveTopicFile(this.topicsDir, meta.topic, change.page).path;
+      const earlier: string[] = existsSync(path)
+        ? (readTopicFile(path).match(EPISODE_REF_RE) ?? [])
+        : [];
+      for (const ref of refs) if (!earlier.includes(ref)) sourceRefs.add(ref);
+    }
+    for (const ref of sourceRefs) {
+      if (episodeRefs.includes(ref)) continue;
+      const parsed = parseWikiEpisodeRef(ref, this.owner);
+      if (parsed === null) throw new WikiStoreError("invalid", `invalid inline episode ref: ${ref}`);
+      if (!episodes.includes(parsed.episodeId)) episodes.push(parsed.episodeId);
+    }
+    if (new Set(episodes).size !== episodes.length) throw new WikiStoreError("invalid", "duplicate episode refs");
+    revalidate?.([...sourceRefs]);
     const summary = boundedSummary(input.summary);
     const kind: WikiLogRecord["kind"] = live !== null || episodes.length > 0
       ? "file"
@@ -558,13 +596,13 @@ export class WikiStore {
       removals,
       source,
       episodes,
-      episodeRefs,
+      episodeRefs: [...sourceRefs],
       live,
       summary,
       fingerprint: this.fingerprintInput(input),
       approved: false,
     };
-    const requiresApproval = episodes.length > 0 || live !== null || source !== null;
+    const requiresApproval = sourceRefs.size > 0 || live !== null || source !== null;
     if (requiresApproval) {
       this.saveOperation(manifest);
       return this.pendingResult(manifest);
@@ -579,9 +617,11 @@ export class WikiStore {
     const wanted = input.operationId;
     const operations = this.loadAllOperations()
       .filter((operation) => operation.principal === this.owner)
-      .filter((operation) => operation.expiresAt > this.now())
+      .filter((operation) => operation.approved || operation.expiresAt > this.now())
       .filter((operation) => wanted === undefined || operation.operationId === wanted)
-      .map((operation) => this.summaryOf(operation, wanted === undefined ? 2048 : 256 * 1024));
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, WIKI_MAX_PENDING_OPERATIONS)
+      .map((operation) => this.summaryOf(operation, wanted === undefined ? 2048 : undefined));
     if (wanted !== undefined && operations.length === 0) throw new WikiStoreError("not_found", "pending operation not found");
     return { operations };
   }
@@ -593,26 +633,31 @@ export class WikiStore {
     }
     const operation = this.loadOperation(input.operationId);
     if (operation === null) {
-      if (this.operationRecord(input.operationId) !== null) {
-        return {
-          status: hasWikiOperationRecord(this.requireTopicByOperationHistory(input.operationId).path, input.operationId, "pending-episode")
-            ? "pending_episode"
-            : "applied",
-          operationId: input.operationId,
-          topic: this.requireTopicByOperationHistory(input.operationId).topic,
-          message: "operation already completed",
-        };
+      for (const meta of this.listTopics()) {
+        const recorded = this.recordedResult(meta, input.operationId);
+        if (recorded !== null) return recorded;
       }
       throw new WikiStoreError("not_found", "pending operation not found");
     }
     if (operation.principal !== this.owner) throw new WikiStoreError("unauthorized", "operation belongs to another owner");
+    const recorded = this.recordedResult(this.requireTopic(operation.topic), operation.operationId);
+    if (recorded !== null) {
+      this.deleteOperation(operation.operationId);
+      return recorded;
+    }
     if (!input.approve) {
       this.deleteOperation(operation.operationId);
-      return { status: "rejected", operationId: operation.operationId, topic: operation.topic, message: "operation rejected" };
+      const message = operation.publicationStarted
+        ? "operation abandoned; inspect pages already written before proposing a new edit"
+        : "operation rejected";
+      return { status: "rejected", operationId: operation.operationId, topic: operation.topic, message };
     }
-    if (operation.expiresAt <= this.now()) {
+    if (!operation.approved && operation.expiresAt <= this.now()) {
       this.deleteOperation(operation.operationId);
       return { status: "invalid", operationId: operation.operationId, topic: operation.topic, message: "preview expired; propose the change again" };
+    }
+    if (input.previewVersion !== previewVersion(operation, renderPreview(operation))) {
+      throw new WikiStoreError("conflict", "preview changed or was not reviewed; show the current operation before approving");
     }
     revalidate?.(operation.episodeRefs);
     operation.status = "applying";
@@ -626,13 +671,23 @@ export class WikiStore {
    * lifecycle after completeTurn; a failure never fails the turn.
    */
   attachLiveFiling(identity: WikiIdentity, messageIds: readonly number[]): number {
-    if (messageIds.length === 0) return 0;
+    if (messageIds.length === 0 || !identity.execution) return 0;
     let changed = 0;
+    for (const operation of this.loadAllOperations()) {
+      if (operation.principal !== identity.principal || operation.live === null) continue;
+      if (operation.live.conversation !== identity.conversation || operation.live.execution !== identity.execution) continue;
+      if ((operation.live.generation ?? 0) !== (identity.generation ?? 0)) continue;
+      const merged = [...new Set([...(operation.liveMessageIds ?? []), ...messageIds])];
+      if (merged.length === operation.liveMessageIds?.length) continue;
+      operation.liveMessageIds = merged;
+      this.saveOperation(operation);
+      changed++;
+    }
     for (const filing of this.loadLiveFilings()) {
       if (filing.principal !== identity.principal) continue;
       if (filing.conversation !== identity.conversation) continue;
       if (filing.generation !== (identity.generation ?? 0)) continue;
-      if (filing.execution !== null && identity.execution !== undefined && filing.execution !== identity.execution) continue;
+      if (filing.execution !== identity.execution) continue;
       const merged = [...new Set([...filing.messageIds, ...messageIds])];
       if (merged.length === filing.messageIds.length) continue;
       this.saveLiveFiling({ ...filing, messageIds: merged });
@@ -650,8 +705,9 @@ export class WikiStore {
         this.deleteLiveFiling(filing.operationId);
         continue;
       }
-      const topicDir = wikiTopicDir(this.topicsDir, filing.topic);
-      if (!existsSync(topicDir)) continue;
+      const meta = readTopicMeta(this.topicsDir, filing.topic);
+      if (meta?.owner !== this.owner) continue;
+      const topicDir = meta.path;
       if (hasWikiOperationRecord(topicDir, filing.operationId, "completed")) {
         this.deleteLiveFiling(filing.operationId);
         continue;
@@ -664,8 +720,9 @@ export class WikiStore {
         kind: "file",
         at: this.now(),
         pages: filing.pages,
-        sources: [],
-        episodes: [episodeId],
+        sources: filing.sources ?? [],
+        episodes: [...new Set([...(filing.episodes ?? []), episodeId])],
+        ...(filing.summary !== undefined ? { summary: filing.summary } : {}),
       });
       this.deleteLiveFiling(filing.operationId);
       promoted++;
@@ -676,16 +733,18 @@ export class WikiStore {
   buildSessionOffer(db: Database.Database): WikiSessionOffer {
     this.promoteLiveFilings(db);
     const filed = new Set<number>();
-    for (const meta of this.listTopics()) {
+    const declared = new Map(this.listTopics().map((meta) => [meta.topic, meta]));
+    for (const meta of declared.values()) {
       for (const id of wikiFiledEpisodeIds(meta.path)) filed.add(id);
     }
-    const declared = new Map(this.listTopics().map((meta) => [meta.topic, meta]));
+    if (declared.size === 0) return { topics: [], text: "" };
     const rows = db.prepare(
-      "SELECT id, topic FROM short_term_memories WHERE user_id = ? AND topic != 'general' AND classification <= 1 ORDER BY end_ts DESC LIMIT ?",
-    ).all(this.owner, WIKI_MAX_OFFER_EPISODES) as Array<{ id: number; topic: string }>;
+      `SELECT id, topic FROM short_term_memories WHERE user_id = ? AND classification <= 1
+         AND topic IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))
+       ORDER BY end_ts DESC, id DESC LIMIT ?`,
+    ).all(this.owner, JSON.stringify([...declared.keys()]), JSON.stringify([...filed]), WIKI_MAX_OFFER_EPISODES) as Array<{ id: number; topic: string }>;
     const counts = new Map<string, number>();
     for (const row of rows) {
-      if (filed.has(row.id) || !declared.has(row.topic)) continue;
       if (isSuppressedByForget(db, this.owner, { episodeId: row.id })) continue;
       counts.set(row.topic, (counts.get(row.topic) ?? 0) + 1);
     }
@@ -735,22 +794,22 @@ export class WikiStore {
     return meta;
   }
 
-  private prepareChanges(meta: WikiTopicMeta, input: readonly WikiChange[]): PendingChange[] {
+  private prepareChanges(input: readonly WikiChange[]): PendingChange[] {
     if (input.length > WIKI_MAX_CHANGES) throw new WikiStoreError("invalid", `at most ${WIKI_MAX_CHANGES} page changes are allowed`);
     const seen = new Set<string>();
     const changes: PendingChange[] = [];
     for (const change of input) {
       const page = validateTopicPath(change.page);
-      if (seen.has(page)) throw new WikiStoreError("invalid", `duplicate page change: ${page}`);
-      seen.add(page);
+      if (seen.has(page.toLowerCase())) throw new WikiStoreError("invalid", `duplicate page change: ${page}`);
+      seen.add(page.toLowerCase());
       if (Buffer.byteLength(change.content, "utf-8") > WIKI_MAX_PAGE_BYTES) {
         throw new WikiStoreError("too_large", `page ${page} exceeds ${WIKI_MAX_PAGE_BYTES} bytes`);
       }
-      if (redactSecrets(change.content) !== change.content) {
-        throw new WikiStoreError("invalid", `page ${page} contains a secret-like value; keep secrets out of the wiki`);
+      if (!controlFree(change.content) || redactSecrets(change.content) !== change.content) {
+        throw new WikiStoreError("invalid", `page ${page} contains restricted text or control characters`);
       }
-      if (page === SCHEMA_FILE) assertSchemaOwner(change.content, this.owner);
-      const expectedVersion = change.expectedVersion ?? this.currentVersion(meta, page);
+      if (page.toLowerCase() === SCHEMA_FILE) assertSchemaOwner(change.content, this.owner);
+      const expectedVersion = change.expectedVersion;
       if (expectedVersion !== undefined && !isHexVersion(expectedVersion)) {
         throw new WikiStoreError("invalid", `invalid expected version for ${page}`);
       }
@@ -759,16 +818,16 @@ export class WikiStore {
     return changes;
   }
 
-  private prepareRemovals(meta: WikiTopicMeta, input: readonly WikiRemoval[]): PendingRemoval[] {
+  private prepareRemovals(input: readonly WikiRemoval[]): PendingRemoval[] {
     if (input.length > WIKI_MAX_CHANGES) throw new WikiStoreError("invalid", `at most ${WIKI_MAX_CHANGES} removals are allowed`);
     const seen = new Set<string>();
     const removals: PendingRemoval[] = [];
     for (const removal of input) {
       const page = validateTopicPath(removal.page);
       if (!page.startsWith("pages/")) throw new WikiStoreError("invalid", "only pages/ files can be removed through wiki_write");
-      if (seen.has(page)) throw new WikiStoreError("invalid", `duplicate page removal: ${page}`);
-      seen.add(page);
-      const expectedVersion = removal.expectedVersion ?? this.currentVersion(meta, page);
+      if (seen.has(page.toLowerCase())) throw new WikiStoreError("invalid", `duplicate page removal: ${page}`);
+      seen.add(page.toLowerCase());
+      const expectedVersion = removal.expectedVersion;
       if (expectedVersion !== undefined && !isHexVersion(expectedVersion)) {
         throw new WikiStoreError("invalid", `invalid expected version for ${page}`);
       }
@@ -784,8 +843,8 @@ export class WikiStore {
       throw new WikiStoreError("too_large", `source exceeds ${WIKI_MAX_SOURCE_BYTES} bytes`);
     }
     if (input.content.trim().length === 0) throw new WikiStoreError("invalid", "source content is empty");
-    if (redactSecrets(input.content) !== input.content) {
-      throw new WikiStoreError("invalid", "source contains a secret-like value; keep secrets out of the wiki");
+    if (!controlFree(input.content) || redactSecrets(input.content) !== input.content) {
+      throw new WikiStoreError("invalid", "source contains restricted text or control characters");
     }
     const citation = input.citation?.trim();
     return {
@@ -853,9 +912,10 @@ export class WikiStore {
       changes: input.changes ?? [],
       removals: input.removals ?? [],
       source: input.source ?? null,
-      episodes: (input.episodeRefs ?? []).map((ref) => parseWikiEpisodeRef(ref, this.owner)?.episodeId ?? 0),
+      episodeRefs: input.episodeRefs ?? [],
       live: input.liveExchange ?? null,
       summary: boundedSummary(input.summary),
+      identity: input.identity,
     });
   }
 
@@ -869,11 +929,6 @@ export class WikiStore {
     };
   }
 
-  private continueOperation(operation: PendingOperation): WikiWriteResult {
-    if (operation.status === "pending") return this.pendingResult(operation);
-    return this.applyOperation(operation);
-  }
-
   private applyOperation(operation: PendingOperation): WikiWriteResult {
     const meta = this.requireTopic(operation.topic);
     const changes = operation.changes;
@@ -884,11 +939,11 @@ export class WikiStore {
     for (const change of changes) {
       const current = this.currentVersion(meta, change.page);
       const intended = hashWikiContent(change.content);
-      if (change.writtenVersion !== undefined && current === change.writtenVersion) continue;
       if (current === intended) {
         change.writtenVersion = intended;
         continue;
       }
+      if (change.writtenVersion !== undefined) return this.conflict(operation, change.page, "page changed after it was written");
       if (change.expectedVersion === undefined) {
         if (current !== undefined) return this.conflict(operation, change.page, "page appeared after the preview");
       } else if (current !== change.expectedVersion) {
@@ -901,6 +956,7 @@ export class WikiStore {
         removal.removed = true;
         continue;
       }
+      if (removal.removed === true) return this.conflict(operation, removal.page, "page was recreated after removal");
       if (removal.expectedVersion !== current) return this.conflict(operation, removal.page, "page changed before removal");
     }
     if (source !== null) {
@@ -910,6 +966,10 @@ export class WikiStore {
       }
     }
 
+    if (operation.publicationStarted !== true) {
+      operation.publicationStarted = true;
+      this.saveOperation(operation);
+    }
     try {
       for (const change of changes) {
         const intended = hashWikiContent(change.content);
@@ -956,12 +1016,15 @@ export class WikiStore {
           principal: this.owner,
           topic: meta.topic,
           pages,
+          sources: source === null ? [] : [`raw/${source.filename}`],
+          episodes: operation.episodes,
+          ...(operation.summary !== null ? { summary: operation.summary } : {}),
           conversation: operation.live.conversation,
           generation: operation.live.generation ?? 0,
           execution: operation.live.execution ?? null,
           proposedAt: operation.createdAt,
           approvedAt: this.now(),
-          messageIds: [],
+          messageIds: operation.liveMessageIds ?? [],
         });
         if (!hasWikiOperationRecord(topicDir, operation.operationId, "pending-episode")) {
           appendWikiLogRecord(topicDir, {
@@ -970,7 +1033,7 @@ export class WikiStore {
             kind: "file",
             at: this.now(),
             pages,
-            sources: [],
+            sources: source === null ? [] : [`raw/${source.filename}`],
             episodes: [],
           });
         }
@@ -1017,8 +1080,8 @@ export class WikiStore {
   }
 
   private conflict(operation: PendingOperation, page: string, message: string): WikiWriteResult {
-    if (operation.approved === true) {
-      operation.status = "pending";
+    if (operation.publicationStarted === true || operation.approved === true) {
+      operation.status = operation.publicationStarted === true ? "incomplete" : "pending";
       this.saveOperation(operation);
     } else {
       this.deleteOperation(operation.operationId);
@@ -1037,7 +1100,7 @@ export class WikiStore {
     return preview.length <= limit ? preview : `${preview.slice(0, limit)}\n[preview truncated]`;
   }
 
-  private summaryOf(operation: PendingOperation, previewLimit: number): WikiPendingSummary {
+  private summaryOf(operation: PendingOperation, previewLimit: number | undefined): WikiPendingSummary {
     const preview = renderPreview(operation);
     return {
       operationId: operation.operationId,
@@ -1048,7 +1111,8 @@ export class WikiStore {
       ...(operation.source !== null ? { source: `raw/${operation.source.filename}` } : {}),
       episodes: operation.episodes,
       live: operation.live !== null,
-      preview: preview.length <= previewLimit ? preview : `${preview.slice(0, previewLimit)}\n[preview truncated]`,
+      preview: previewLimit === undefined || preview.length <= previewLimit ? preview : `${preview.slice(0, previewLimit)}\n[preview truncated]`,
+      previewVersion: previewVersion(operation, preview),
     };
   }
 
@@ -1074,6 +1138,7 @@ export class WikiStore {
   }
 
   private loadOperation(operationId: string): PendingOperation | null {
+    if (!WIKI_OPERATION_ID_RE.test(operationId)) return null;
     const path = this.operationPath(operationId);
     if (!existsSync(path)) return null;
     try {
@@ -1097,7 +1162,6 @@ export class WikiStore {
       if (!entry.endsWith(".json")) continue;
       const operation = this.loadOperation(entry.slice(0, -5));
       if (operation !== null) operations.push(operation);
-      if (operations.length >= WIKI_MAX_PENDING_OPERATIONS) break;
     }
     return operations;
   }
@@ -1110,19 +1174,16 @@ export class WikiStore {
     }
   }
 
-  private operationRecord(operationId: string): WikiLogRecord | null {
-    for (const meta of this.listTopics()) {
-      const record = readWikiLogRecords(meta.path).find((entry) => entry.operationId === operationId);
-      if (record !== undefined) return record;
-    }
-    return null;
-  }
-
-  private requireTopicByOperationHistory(operationId: string): WikiTopicMeta {
-    for (const meta of this.listTopics()) {
-      if (readWikiLogRecords(meta.path).some((entry) => entry.operationId === operationId)) return meta;
-    }
-    throw new WikiStoreError("not_found", "operation not found in any topic log");
+  private recordedResult(meta: WikiTopicMeta, operationId: string): WikiWriteResult | null {
+    const records = readWikiLogRecords(meta.path).filter((entry) => entry.operationId === operationId);
+    if (records.length === 0) return null;
+    const completed = records.some((entry) => entry.status === "completed");
+    return {
+      status: completed ? "applied" : "pending_episode",
+      operationId,
+      topic: meta.topic,
+      message: completed ? "operation already completed" : "live filing is waiting for its episode",
+    };
   }
 
   private loadLiveFilings(): WikiLiveFilingState[] {
@@ -1159,30 +1220,13 @@ export class WikiStore {
   }
 
   private findEpisodeForLiveFiling(db: Database.Database, filing: WikiLiveFilingState): number | null {
-    if (filing.messageIds.length > 0) {
-      for (const messageId of filing.messageIds) {
-        const row = db.prepare(
-          `SELECT id FROM short_term_memories
-           WHERE user_id = ? AND classification <= 1 AND json_valid(source_message_ids)
-             AND EXISTS (SELECT 1 FROM json_each(source_message_ids) WHERE value = ?)
-           ORDER BY id DESC LIMIT 1`,
-        ).get(this.owner, messageId) as { id: number } | undefined;
-        if (row !== undefined && !isSuppressedByForget(db, this.owner, { episodeId: row.id })) return row.id;
-      }
-    }
+    if (filing.messageIds.length === 0) return null;
     const row = db.prepare(
       `SELECT id FROM short_term_memories
-       WHERE user_id = ? AND classification <= 1 AND start_ts <= ? AND end_ts >= ? AND json_valid(session_ids)
-         AND EXISTS (SELECT 1 FROM json_each(session_ids) WHERE value = ? OR value = ?)
-       ORDER BY ABS(end_ts - ?) ASC, id DESC LIMIT 1`,
-    ).get(
-      this.owner,
-      filing.proposedAt + WIKI_LIVE_MATCH_WINDOW_MS,
-      filing.proposedAt - WIKI_LIVE_MATCH_WINDOW_MS,
-      filing.conversation,
-      `work:${filing.conversation}`,
-      filing.proposedAt,
-    ) as { id: number } | undefined;
+       WHERE user_id = ? AND classification <= 1 AND json_valid(source_message_ids)
+         AND NOT EXISTS (SELECT value FROM json_each(?) EXCEPT SELECT value FROM json_each(source_message_ids))
+       ORDER BY id DESC LIMIT 1`,
+    ).get(this.owner, JSON.stringify(filing.messageIds)) as { id: number } | undefined;
     if (row === undefined) return null;
     if (isSuppressedByForget(db, this.owner, { episodeId: row.id })) return null;
     return row.id;
@@ -1230,7 +1274,9 @@ function isPendingOperation(value: unknown): value is PendingOperation {
     && Array.isArray(v["episodes"])
     && Array.isArray(v["episodeRefs"])
     && typeof v["fingerprint"] === "string"
-    && typeof v["approved"] === "boolean";
+    && typeof v["approved"] === "boolean"
+    && (v["liveMessageIds"] === undefined
+      || (Array.isArray(v["liveMessageIds"]) && (v["liveMessageIds"] as unknown[]).every((id) => Number.isSafeInteger(id) && (id as number) > 0)));
 }
 
 function isLiveFiling(value: unknown): value is WikiLiveFilingState {

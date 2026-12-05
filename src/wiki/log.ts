@@ -7,11 +7,10 @@
  * treated as filing evidence.
  */
 
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDir } from "./paths.js";
 import type { WikiLogRecord } from "./types.js";
-import { WIKI_MAX_READ_BYTES } from "./types.js";
 
 const LOG_FILE = "log.md";
 const PREFIX = "<!-- wiki-record ";
@@ -55,35 +54,41 @@ export function parseWikiLogLine(line: string): WikiLogRecord | null {
   }
 }
 
-export function readWikiLogRecords(topicDir: string, maxRecords = 1000): WikiLogRecord[] {
+export function readWikiLogRecords(topicDir: string): WikiLogRecord[] {
   const path = wikiLogPath(topicDir);
-  if (!existsSync(path)) return [];
-  let text: string;
+  let fd: number;
   try {
-    text = readFileSync(path, "utf-8");
-  } catch {
-    return [];
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
   }
-  if (text.length > WIKI_MAX_READ_BYTES * 4) text = text.slice(-WIKI_MAX_READ_BYTES * 4);
-  const records: WikiLogRecord[] = [];
-  for (const line of text.split("\n")) {
-    const record = parseWikiLogLine(line);
-    if (record !== null) records.push(record);
-    if (records.length >= maxRecords) break;
+  try {
+    if (!fstatSync(fd).isFile()) return [];
+    const records: WikiLogRecord[] = [];
+    for (const line of readFileSync(fd, "utf-8").split("\n")) {
+      const record = parseWikiLogLine(line);
+      if (record !== null) records.push(record);
+    }
+    return records;
+  } finally {
+    closeSync(fd);
   }
-  return records;
 }
 
 export function appendWikiLogRecord(topicDir: string, record: WikiLogRecord): void {
   ensurePrivateDir(topicDir);
   const path = wikiLogPath(topicDir);
-  if (!existsSync(path)) {
-    writeFileSync(path, "# Change log\n\nAppend-only completed operation records.\n\n", {
-      encoding: "utf-8",
-      mode: 0o600,
-    });
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("wiki log is not a regular file");
+    const prefix = stat.size === 0 ? "# Change log\n\nAppend-only completed operation records.\n" : "";
+    // A previous interrupted append may have left a partial final line.
+    appendFileSync(fd, `${prefix}\n${renderWikiLogLine(record)}\n`, "utf-8");
+  } finally {
+    closeSync(fd);
   }
-  appendFileSync(path, `${renderWikiLogLine(record)}\n`, { encoding: "utf-8", mode: 0o600 });
 }
 
 export function hasWikiOperationRecord(

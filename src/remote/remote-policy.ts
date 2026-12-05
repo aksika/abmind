@@ -37,6 +37,8 @@ export function isMethodAllowed(
   )) {
     return false;
   }
+  if ((method === "private.wikiApprove" || method === "private.wikiPending")
+    && (context.authenticatedBy !== "local_peer" || context.role !== "local_user")) return false;
 
   if (!context.grantedDomains.has(entry.domain as DomainName)) return false;
   if (context.allowedMethods && !context.allowedMethods.has(method)) return false;

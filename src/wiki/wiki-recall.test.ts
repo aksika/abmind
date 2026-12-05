@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager, getMemoryDb } from "../memory-manager.js";
 import { makeMemoryTestConfig } from "../test-helpers.js";
 import { ensureInitialized } from "../ensure-initialized.js";
 import { setPersonalState } from "../personal-schema.js";
-import { buildRecallProjection } from "../recall-projection-build.js";
+import { buildRecallProjection, episodeSourceVersion, indexEpisodeDocument } from "../recall-projection-build.js";
 import { ownedRecall } from "../owned-recall.js";
 import { OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
 import { WikiStore } from "./store.js";
@@ -45,12 +45,13 @@ function identity() {
 describe("wiki recall", () => {
   it("returns a versioned artifact citation for an explicit topic", async () => {
     const { topic } = store.declareTopic({ identity: { principal: OWNER }, title: "AI alignment" });
+    const index = store.read({ identity: { principal: OWNER }, topic });
     store.write({
       identity: { principal: OWNER },
       topic,
       changes: [
         { page: "pages/harbor.md", content: "# Harbor ferry\n\nThe harbor ferry departs at nine.\n" },
-        { page: "index.md", content: "# AI alignment index\n\n- [Harbor](pages/harbor.md)\n" },
+        { page: "index.md", content: "# AI alignment index\n\n- [Harbor](pages/harbor.md)\n", expectedVersion: index.version },
       ],
     });
     const packet = await ownedRecall(mm, {
@@ -113,5 +114,53 @@ describe("wiki recall", () => {
     }, { wikiTopicsDir: topicsDir });
     expect(packet.items.some((entry) => entry.ref.kind === "artifact" && entry.ref.artifact.startsWith("topics/"))).toBe(false);
     expect(packet.omissionReasons).toContain("wiki-topic-missing");
+  });
+
+  it("reports an incomplete topic rather than serving its partially written pages", async () => {
+    const { topic } = store.declareTopic({ identity: { principal: OWNER }, title: "Incomplete topic" });
+    const log = join(topicsDir, topic, "log.md");
+    rmSync(log);
+    mkdirSync(log);
+    const write = store.write({ identity: { principal: OWNER }, topic, changes: [{ page: "pages/result.md", content: "partial discovery" }] });
+    expect(write.status).toBe("incomplete");
+    const packet = await ownedRecall(mm, {
+      contract: OWNED_RECALL_CONTRACT, profile: "recall_normal", identity: identity(),
+      wikiTopic: topic, query: { keywords: ["discovery"] },
+    }, { wikiTopicsDir: topicsDir, wikiStateDir: stateDir });
+    expect(packet.text).not.toContain("partial discovery");
+    expect(packet.omissionReasons).toContain("wiki-unreadable: wiki-topic-incomplete");
+  });
+
+  it("retrieves eligible cited evidence and keeps the wiki claim when the episode is deleted", async () => {
+    const { topic } = store.declareTopic({ identity: { principal: OWNER }, title: "Voyage research" });
+    const db = getMemoryDb(mm);
+    if (!db) throw new Error("missing db");
+    const outcome = "The vessel hid beneath the cliff.";
+    const episodeId = Number(db.prepare(
+      `INSERT INTO short_term_memories
+        (user_id, topic, start_ts, end_ts, session_ids, source_message_ids, grouping_hash,
+         outcomes, unresolved, evidence_excerpts, classification, created_at, updated_at)
+       VALUES (?, 'general', 1000, 2000, '["conv"]', '[1,2]', 'wiki-cited', ?, NULL, '[]', 1, 1000, 2000)`,
+    ).run(OWNER, outcome).lastInsertRowid);
+    indexEpisodeDocument(db, OWNER, episodeId);
+    const citation = `db:episode:${episodeId}:${OWNER}:${episodeSourceVersion("general", outcome, null, "[]")}`;
+    const page = "pages/route.md";
+    const content = `# Coastal routes\n\nCoastal navigation uses natural landmarks. Source: ${citation}\n`;
+    const staged = store.write({ identity: { principal: OWNER }, topic, changes: [{ page, content }] });
+    const owner = { principal: OWNER, origin: "owner_cli" };
+    const approval = store.pending({ identity: owner, operationId: staged.operationId }).operations[0];
+    expect(store.approve({ identity: owner, operationId: staged.operationId, approve: true, previewVersion: approval?.previewVersion }).status).toBe("applied");
+    const recall = () => ownedRecall(mm, {
+      contract: OWNED_RECALL_CONTRACT, profile: "recall_normal", identity: identity(),
+      wikiTopic: topic, query: { keywords: ["coastal"] },
+    }, { wikiTopicsDir: topicsDir, wikiStateDir: stateDir });
+    expect((await recall()).text).toContain(outcome);
+
+    db.prepare("DELETE FROM short_term_memories WHERE id = ?").run(episodeId);
+    const after = await recall();
+    expect(after.text).not.toContain(outcome);
+    expect(after.text).toContain("Coastal navigation uses natural landmarks");
+    expect(after.text).toContain("[citation unavailable]");
+    expect(store.read({ identity: owner, topic, page }).content).toBe(content);
   });
 });

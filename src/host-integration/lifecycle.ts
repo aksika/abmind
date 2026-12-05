@@ -190,7 +190,7 @@ export class HostMemoryLifecycle {
     if (this.options.wikiAllowed === false) return "";
     if (NON_PRIMARY_ORIGINS.has(identity.origin)) return "";
     const snapshot = this.memory.getOwnerSnapshot?.() ?? null;
-    if (snapshot !== null && snapshot !== identity.principalId) return "";
+    if (snapshot !== identity.principalId) return "";
     const db = getMemoryDb(this.memory);
     if (!db) return "";
     try {
@@ -210,7 +210,7 @@ export class HostMemoryLifecycle {
   private attachWikiLiveFiling(identity: ExecutionIdentity, messageIds: readonly number[]): void {
     if (this.options.wikiAllowed === false || messageIds.length === 0) return;
     const snapshot = this.memory.getOwnerSnapshot?.() ?? null;
-    if (snapshot !== null && snapshot !== identity.principalId) return;
+    if (snapshot !== identity.principalId) return;
     try {
       const store = new WikiStore({
         owner: identity.principalId,
@@ -331,19 +331,21 @@ export class HostMemoryLifecycle {
       }
 
       const maxChars = Math.max(1, Math.floor(input.maxChars));
-      const wikiOffer = this.wikiOfferText(identity);
-      const wake = renderWakeUp(this.memory, maxChars, identity.principalId);
-      const context = wikiOffer === "" ? wake : `${wake}\n\n${wikiOffer}`;
+      const offer = this.wikiOfferText(identity);
+      const wikiOffer = offer.length < maxChars ? offer : "";
+      const wakeBudget = wikiOffer === "" ? maxChars : Math.max(0, maxChars - wikiOffer.length - 2);
+      const wake = wakeBudget === 0 ? "" : renderWakeUp(this.memory, wakeBudget, identity.principalId);
+      const context = [wake, wikiOffer].filter(Boolean).join("\n\n");
       this.recordSleepMarker(identity);
       if (input.fullContext !== true) {
         return { ok: true, context, diagnostics: allDiags };
       }
-      const blocks = this.fullSessionBlocks(identity, maxChars, input.modelContextTokens);
+      const blocks = this.fullSessionBlocks(identity, wakeBudget, input.modelContextTokens);
       return {
         ok: true,
         context,
         diagnostics: allDiags,
-        blocks: wikiOffer === "" ? blocks : { ...blocks, wakeUp: `${blocks.wakeUp}\n\n${wikiOffer}` },
+        blocks: wikiOffer === "" ? blocks : { ...blocks, wakeUp: [wakeBudget === 0 ? "" : blocks.wakeUp, wikiOffer].filter(Boolean).join("\n\n") },
       };
     } catch (err) {
       return this.fail<StartSessionResult>("startSession", err);
@@ -583,6 +585,14 @@ export class HostMemoryLifecycle {
         }
       }
 
+      if (turnKind === "user") {
+        const userContent = input.user?.content?.trim();
+        const userMessageId = captured.userMessageId ?? (userContent
+          ? this.findCheckpointedUserMessageId(identity.principalId, userContent, checkpointSession)
+          : null);
+        if (userMessageId !== null) this.attachWikiLiveFiling({ ...identity, executionId }, [userMessageId]);
+      }
+
       if (captured.ids.length === 0 && toolRowId === null) {
         return {
           status: "skipped",
@@ -590,8 +600,6 @@ export class HostMemoryLifecycle {
           ...(correctionResults.length > 0 ? { diagnostics: correctionResults } : {}),
         };
       }
-
-      this.attachWikiLiveFiling(identity, captured.ids);
 
       // #1820 B5: count only refs delivered to this execution and still
       // current at write time. Counter failures never fail the completion.

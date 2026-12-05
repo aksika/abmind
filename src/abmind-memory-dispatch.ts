@@ -477,10 +477,6 @@ export function dispatchMemoryActionsDismiss(
 
 // ── Topic wiki handlers (#1972) ────────────────────────────────────────────
 
-const WIKI_WRITE_DENIED_ORIGINS: ReadonlySet<string> = new Set([
-  "subagent", "cron", "flush", "maintenance", "peer",
-]);
-
 function wikiStoreFor(principal: string): WikiStore {
   return new WikiStore({ owner: principal });
 }
@@ -502,18 +498,22 @@ function wikiError(err: unknown): never {
 }
 
 function requireWikiIdentity(
+  manager: MemoryManager,
   context: ServiceCallContext | undefined,
   identity: WikiIdentity,
   opts?: { write?: boolean; localOnly?: boolean },
 ): void {
   if (!context) throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki calls require an authenticated context", "pre_dispatch"));
-  if (identity.principal !== context.principalId) {
+  const owner = manager.getOwnerSnapshot();
+  const localDelegation = context.authenticatedBy !== "signed_peer" && context.allowPrivateDelegation === true;
+  if ((!localDelegation && identity.principal !== context.principalId) || owner !== identity.principal) {
     throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki identity does not match the transport principal", "pre_dispatch"));
   }
-  if (opts?.localOnly === true && context.authenticatedBy === "signed_peer") {
+  if (opts?.localOnly === true && (context.authenticatedBy !== "local_peer" || context.role !== "local_user")) {
     throw new PrivateMutationError(errorBodyV1("unauthorized", "This wiki method is local-owner only", "pre_dispatch"));
   }
-  if (opts?.write === true && identity.origin !== undefined && WIKI_WRITE_DENIED_ORIGINS.has(identity.origin)) {
+  if (opts?.write === true && identity.origin !== "main" && identity.origin !== "interactive"
+    && (identity.origin !== "owner_cli" || context.authenticatedBy !== "local_peer" || context.role !== "local_user")) {
     throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki mutations require a main owner context", "pre_dispatch"));
   }
 }
@@ -559,8 +559,7 @@ export function dispatchWikiDeclare(
   context: ServiceCallContext | undefined,
   input: AbmindMethodMap["private.wikiDeclare"]["input"],
 ): AbmindMethodMap["private.wikiDeclare"]["output"] {
-  void manager;
-  requireWikiIdentity(context, input.identity, { write: true });
+  requireWikiIdentity(manager, context, input.identity, { write: true });
   try {
     return wikiStoreFor(input.identity.principal).declareTopic(input);
   } catch (err) {
@@ -573,8 +572,7 @@ export function dispatchWikiRead(
   context: ServiceCallContext | undefined,
   input: AbmindMethodMap["private.wikiRead"]["input"],
 ): AbmindMethodMap["private.wikiRead"]["output"] {
-  void manager;
-  requireWikiIdentity(context, input.identity);
+  requireWikiIdentity(manager, context, input.identity);
   try {
     return wikiStoreFor(input.identity.principal).read(input, getMemoryDb(manager) ?? undefined);
   } catch (err) {
@@ -587,10 +585,9 @@ export function dispatchWikiSearch(
   context: ServiceCallContext | undefined,
   input: AbmindMethodMap["private.wikiSearch"]["input"],
 ): AbmindMethodMap["private.wikiSearch"]["output"] {
-  void manager;
-  requireWikiIdentity(context, input.identity);
+  requireWikiIdentity(manager, context, input.identity);
   try {
-    return wikiStoreFor(input.identity.principal).search(input);
+    return wikiStoreFor(input.identity.principal).search(input, getMemoryDb(manager) ?? undefined);
   } catch (err) {
     return wikiError(err);
   }
@@ -601,20 +598,22 @@ export function dispatchWikiWrite(
   context: ServiceCallContext | undefined,
   input: AbmindMethodMap["private.wikiWrite"]["input"],
 ): AbmindMethodMap["private.wikiWrite"]["output"] {
-  requireWikiIdentity(context, input.identity, { write: true });
-  validateWikiEpisodeRefs(manager, input.identity, input.episodeRefs);
+  requireWikiIdentity(manager, context, input.identity, { write: true });
   try {
-    return wikiStoreFor(input.identity.principal).write(input);
+    return wikiStoreFor(input.identity.principal).write(input, (refs) => {
+      validateWikiEpisodeRefs(manager, input.identity, refs);
+    });
   } catch (err) {
     return wikiError(err);
   }
 }
 
 export function dispatchWikiPending(
+  manager: MemoryManager,
   context: ServiceCallContext | undefined,
   input: AbmindMethodMap["private.wikiPending"]["input"],
 ): AbmindMethodMap["private.wikiPending"]["output"] {
-  requireWikiIdentity(context, input.identity, { localOnly: true });
+  requireWikiIdentity(manager, context, input.identity, { localOnly: true });
   try {
     return wikiStoreFor(input.identity.principal).pending(input);
   } catch (err) {
@@ -627,7 +626,7 @@ export function dispatchWikiApprove(
   context: ServiceCallContext | undefined,
   input: AbmindMethodMap["private.wikiApprove"]["input"],
 ): AbmindMethodMap["private.wikiApprove"]["output"] {
-  requireWikiIdentity(context, input.identity, { write: true, localOnly: true });
+  requireWikiIdentity(manager, context, input.identity, { write: true, localOnly: true });
   try {
     return wikiStoreFor(input.identity.principal).approve(input, (refs) => {
       validateWikiEpisodeRefs(manager, input.identity, refs);
@@ -701,7 +700,7 @@ export const MEMORY_HANDLERS: {
   "private.wikiRead": (deps, input) => dispatchWikiRead(deps.manager, deps.context, input),
   "private.wikiSearch": (deps, input) => dispatchWikiSearch(deps.manager, deps.context, input),
   "private.wikiWrite": (deps, input) => dispatchWikiWrite(deps.manager, deps.context, input),
-  "private.wikiPending": (deps, input) => dispatchWikiPending(deps.context, input),
+  "private.wikiPending": (deps, input) => dispatchWikiPending(deps.manager, deps.context, input),
   "private.wikiApprove": (deps, input) => dispatchWikiApprove(deps.manager, deps.context, input),
 };
 

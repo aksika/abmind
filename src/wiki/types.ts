@@ -152,6 +152,7 @@ export interface WikiPendingSummary {
   readonly episodes: readonly number[];
   readonly live: boolean;
   readonly preview: string;
+  readonly previewVersion: string;
 }
 
 export interface WikiPendingResult {
@@ -163,6 +164,7 @@ export interface WikiApproveInput {
   readonly operationId: string;
   /** False rejects and removes the staged operation without publishing. */
   readonly approve: boolean;
+  readonly previewVersion?: string;
 }
 
 export interface WikiTopicMeta {
@@ -190,6 +192,9 @@ export interface WikiLiveFilingState {
   readonly principal: string;
   readonly topic: string;
   readonly pages: readonly string[];
+  readonly sources?: readonly string[];
+  readonly episodes?: readonly number[];
+  readonly summary?: string;
   readonly conversation: string;
   readonly generation: number;
   readonly execution: string | null;
@@ -240,7 +245,6 @@ export const WIKI_MAX_DECLARED_PROFILES = 50;
 export const WIKI_MAX_SUMMARY_CHARS = 300;
 export const WIKI_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 export const WIKI_LIVE_FILING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const WIKI_LIVE_MATCH_WINDOW_MS = 10 * 60 * 1000;
 export const WIKI_MAX_PENDING_OPERATIONS = 50;
 export const WIKI_MAX_OFFER_TOPICS = 5;
 export const WIKI_MAX_OFFER_EPISODES = 200;

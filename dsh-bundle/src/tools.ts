@@ -205,7 +205,7 @@ export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
           return JSON.stringify(unwrap(await handleWikiDeclareTool(args, { client, identity })), null, 2);
         case "wiki_read": {
           const read = unwrap(await handleWikiReadTool(args, { client, identity }));
-          return `[wiki ${read.topic}/${read.page} version ${read.version}]\n\n${read.content}${read.citations.length > 0 ? `\n\n[citations: ${read.citations.map((citation) => `${citation.ref}=${citation.status}`).join("; ")}]` : ""}`;
+          return `[wiki ${read.topic}/${read.page} version ${read.version}]\n${read.incomplete ? "[wiki operation incomplete]\n" : ""}\n${read.content}${read.citations.length > 0 ? `\n\n[citations: ${read.citations.map((citation) => `${citation.ref}=${citation.status}`).join("; ")}]` : ""}`;
         }
         case "wiki_search":
           return JSON.stringify(unwrap(await handleWikiSearchTool(args, { client, identity })), null, 2);

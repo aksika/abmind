@@ -90,7 +90,8 @@ gratitude. Scores clamp to -5..+5; each tag is added once.
 
 ## Research wikis
 
-Declared topic wikis are the research brain. Use `wiki_search` and the topic
+Each declared topic has a Markdown wiki under `$ABMIND_HOME/topics/`. Use
+`wiki_search` and the topic
 index to find pages, `wiki_read` for claims and sources, and `wiki_write` only at
 the owner's request. `wiki_read` prefixes a `[wiki <topic>/<page> version <hash>]`
 header; pass that hash as `expectedVersion` when changing an existing page.
@@ -108,8 +109,9 @@ identity). To ingest a supplied
 paper, include the source bytes.
 
 Writes that consume an episode ref, a live exchange, or supplied source bytes
-are staged, not published. Show the owner the preview and tell them to approve
-with `abmind wiki approve <operation-id>`. Never claim staged bytes were saved.
+are staged, not published. Ask the owner to review the full preview and confirm
+in their terminal with `abmind wiki approve <operation-id>`.
+Never claim staged bytes were saved.
 If this session has no wiki tools, report the limitation; do not edit
 `~/.abmind/topics` through the shell. Personal facts, preferences, decisions and
 secrets stay in the personal-memory tools, not in a topic wiki.

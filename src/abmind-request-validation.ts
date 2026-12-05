@@ -689,6 +689,9 @@ function validateWikiApprovePayload(payload: unknown): string | null {
   if (identity !== null) return identity;
   if (payloadRequiredString(p, "operationId")) return payloadRequiredString(p, "operationId");
   if (typeof p.approve !== "boolean") return "approve must be a boolean";
+  if (p.approve && (typeof p.previewVersion !== "string" || !/^[a-f0-9]{64}$/u.test(p.previewVersion))) {
+    return "approval requires the version of the reviewed preview";
+  }
   return null;
 }
 

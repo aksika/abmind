@@ -33,7 +33,7 @@ function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
-async function confirm(promptText: string): Promise<boolean> {
+async function confirm(action: "approve" | "reject", promptText: string): Promise<boolean> {
   if (!process.stdin.isTTY) {
     console.error("wiki approval requires an interactive terminal; run it from the owner shell");
     return false;
@@ -41,7 +41,7 @@ async function confirm(promptText: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const answer = (await rl.question(promptText)).trim();
-    return answer === "approve";
+    return answer === action;
   } finally {
     rl.close();
   }
@@ -69,6 +69,7 @@ publishes the exact reviewed bytes. Approval requires an interactive terminal.`,
     const owner = requirePrimaryUserId();
     const identity = ownerIdentity(owner);
     const api = client();
+    try {
       if (verb === "pending") {
         print(await api.wiki.pending({ identity }));
         return;
@@ -85,17 +86,25 @@ publishes the exact reviewed bytes. Approval requires an interactive terminal.`,
       if (verb === "approve" || verb === "reject") {
         const operationId = rest[0];
         if (!operationId) throw new Error(`${verb} requires an operation id`);
-        if (verb === "approve" && !(await confirm("Type approve to publish these exact bytes: "))) {
-          console.error("approval cancelled");
+        const approving = verb === "approve";
+        let previewVersion: string | undefined;
+        if (approving && process.stdin.isTTY) {
+          const pending = await api.wiki.pending({ identity, operationId });
+          const operation = pending.operations[0];
+          if (!operation) throw new Error("operation not found");
+          console.log(operation.preview);
+          previewVersion = operation.previewVersion;
+        }
+        if (!(await confirm(verb, approving
+          ? "Type approve to publish these bytes: "
+          : "Type reject to abandon this operation: "))) {
+          console.error(`${verb} cancelled`);
           process.exitCode = 1;
           return;
         }
-        if (verb === "reject" && !(await confirm("Type reject to discard these staged bytes: "))) {
-          console.error("rejection cancelled");
-          process.exitCode = 1;
-          return;
-        }
-        const result = await api.wiki.approve({ identity, operationId, approve: verb === "approve" }, `wiki-${verb}-${operationId}`);
+        // The operation ID is durable. A new request can reconcile an earlier
+        // incomplete response instead of replaying it from the RPC ledger.
+        const result = await api.wiki.approve({ identity, operationId, approve: approving, previewVersion });
         print(result);
         return;
       }
@@ -112,8 +121,13 @@ publishes the exact reviewed bytes. Approval requires an interactive terminal.`,
         if (!topic) throw new Error("read requires a topic");
         const result = await api.wiki.read({ identity, topic, ...(page !== undefined ? { page } : {}) });
         console.log(result.content);
+        if (result.incomplete) console.log("[wiki operation incomplete]");
+        for (const citation of result.citations) console.log(`${citation.ref} ${citation.status}`);
         return;
       }
       throw new Error(`unknown wiki command: ${verb}`);
+    } finally {
+      await api.close();
+    }
   },
 });

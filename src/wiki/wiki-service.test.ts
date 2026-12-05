@@ -101,13 +101,21 @@ describe("wiki RPC dispatch", () => {
     }, "wiki-write-restricted"), context());
     expect(stage.ok).toBe(false);
     if (!stage.ok) expect(stage.error.code).toBe("unauthorized");
+    const version = episodeSourceVersion(declare.result.topic, null, null, "[]");
+    const cited = await service.handle(request("private.wikiWrite", {
+      identity: { principal: OWNER, origin: "main" },
+      topic: declare.result.topic,
+      changes: [{ page: "pages/inline.md", content: `Source: db:episode:${episode}:${OWNER}:${version}` }],
+    }, "wiki-write-inline-restricted"), context());
+    expect(cited).toMatchObject({ ok: false, error: { code: "unauthorized" } });
   });
 
   it("declares, reads, writes and approves through the real service", async () => {
+    const localOwner = { ...context(), principalId: "local-user", allowPrivateDelegation: true };
     const declare = await service.handle(request("private.wikiDeclare", {
       identity: { principal: OWNER, origin: "main" },
       title: "Dispatch topic",
-    }, "wiki-declare-1"), context());
+    }, "wiki-declare-1"), localOwner);
     expect(declare.ok).toBe(true);
     if (!declare.ok) throw new Error("declare failed");
     const topic = declare.result.topic;
@@ -115,7 +123,7 @@ describe("wiki RPC dispatch", () => {
     const read = await service.handle(request("private.wikiRead", {
       identity: { principal: OWNER, origin: "main" },
       topic,
-    }), context());
+    }), localOwner);
     expect(read.ok).toBe(true);
     if (!read.ok) throw new Error("read failed");
     const write = await service.handle(request("private.wikiWrite", {
@@ -125,7 +133,7 @@ describe("wiki RPC dispatch", () => {
         { page: "pages/dispatch.md", content: "# Dispatch\n\nA claim.\n" },
         { page: "index.md", content: `${read.result.content}\n- [Dispatch](pages/dispatch.md)\n`, expectedVersion: read.result.version },
       ],
-    }, "wiki-write-1"), context());
+    }, "wiki-write-1"), localOwner);
     expect(write.ok).toBe(true);
     if (!write.ok) throw new Error("write failed");
     expect(write.result.status).toBe("applied");
@@ -147,24 +155,52 @@ describe("wiki RPC dispatch", () => {
       topic,
       changes: [{ page: "pages/episode.md", content: "# Episode\n" }],
       episodeRefs: [`db:episode:${episode}:${OWNER}:${version}`],
-    }, "wiki-write-2"), context());
+    }, "wiki-write-2"), localOwner);
     expect(staged.ok).toBe(true);
     if (!staged.ok) throw new Error("stage failed");
     expect(staged.result.status).toBe("pending_approval");
+
+    const pending = await service.handle(request("private.wikiPending", {
+      identity: { principal: OWNER, origin: "owner_cli" },
+      operationId: staged.result.operationId,
+    }), localOwner);
+    expect(pending.ok).toBe(true);
+    if (!pending.ok) throw new Error("pending failed");
+    const previewVersion = pending.result.operations[0]?.previewVersion;
+    if (!previewVersion) throw new Error("preview version missing");
 
     const refused = await service.handle(request("private.wikiApprove", {
       identity: { principal: OWNER, origin: "main" },
       operationId: staged.result.operationId,
       approve: true,
-    }, "wiki-approve-main"), context());
+      previewVersion,
+    }, "wiki-approve-main"), localOwner);
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.error.code).toBe("unauthorized");
+
+    const host = { ...localOwner, authenticatedBy: "embedded", role: "host_agent" } as const;
+    const wrongContext = await service.handle(request("private.wikiApprove", {
+      identity: { principal: OWNER, origin: "owner_cli" },
+      operationId: staged.result.operationId,
+      approve: true,
+      previewVersion,
+    }, "wiki-approve-host"), host);
+    expect(wrongContext).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+
+    const unreviewed = await service.handle(request("private.wikiApprove", {
+      identity: { principal: OWNER, origin: "owner_cli" },
+      operationId: staged.result.operationId,
+      approve: true,
+      previewVersion: "0".repeat(64),
+    }, "wiki-approve-unreviewed"), localOwner);
+    expect(unreviewed).toMatchObject({ ok: false, error: { code: "conflict" } });
 
     const approved = await service.handle(request("private.wikiApprove", {
       identity: { principal: OWNER, origin: "owner_cli" },
       operationId: staged.result.operationId,
       approve: true,
-    }, "wiki-approve-cli"), context());
+      previewVersion,
+    }, "wiki-approve-cli"), localOwner);
     expect(approved.ok).toBe(true);
     if (!approved.ok) throw new Error("approve failed");
     expect(approved.result.status).toBe("applied");

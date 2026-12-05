@@ -8,21 +8,22 @@
  */
 
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import type Database from "better-sqlite3";
 import type { OwnedRecallRef } from "../owned-recall-contract.js";
 import { redactSecrets } from "../redact-secrets.js";
 import { hashWikiContent, listWikiFiles, readTopicFile, resolveTopicFile } from "./paths.js";
-import { readTopicMeta, listTopicMetas } from "./store.js";
+import { WikiStore, citationStatuses, listTopicMetas, markUnavailableWikiCitations, readTopicMeta } from "./store.js";
+import { parseWikiEpisodeRef } from "./types.js";
 
 const MAX_PAGES = 12;
 const MAX_EXCERPT_CHARS = 420;
 
 export interface WikiRecallItem {
   readonly key: string;
-  readonly ref: Extract<OwnedRecallRef, { kind: "artifact" }>;
-  readonly docId: null;
+  readonly ref: OwnedRecallRef;
+  readonly docId: number | null;
   readonly excerpt: string;
-  readonly authority: "wiki";
+  readonly authority: string;
   readonly scope: string;
   readonly currentness: "current";
   readonly rationale: string;
@@ -48,6 +49,9 @@ export interface WikiRecallQuery {
   readonly keywords?: readonly string[];
   readonly limit?: number;
   readonly deadlineAt?: number;
+  readonly stateDir?: string;
+  readonly excludeRefKeys?: ReadonlySet<string>;
+  readonly evidence?: { db: Database.Database; generation: number };
 }
 
 function normalizeMatch(value: string): string {
@@ -68,8 +72,9 @@ export function resolveWikiTopic(
   selector: string | undefined,
   query: string,
   keywords: readonly string[] = [],
+  principal?: string,
 ): { topic: string | null; status: "resolved" | "missing" | "ambiguous" } {
-  const metas = listTopicMetas(topicsDir);
+  const metas = listTopicMetas(topicsDir).filter((meta) => principal === undefined || meta.owner === principal);
   if (metas.length === 0) return { topic: null, status: "missing" };
   if (selector !== undefined && selector.trim() !== "") {
     const wanted = selector.trim();
@@ -96,27 +101,46 @@ export function resolveWikiTopic(
   return { topic: null, status: "missing" };
 }
 
-export function searchWikiForRecall(input: WikiRecallQuery): WikiRecallResult {
-  const resolved = resolveWikiTopic(input.topicsDir, input.selector, input.query, input.keywords);
-  if (resolved.status === "ambiguous") {
-    return { status: "ambiguous", items: [], reason: "wiki-topic-ambiguous" };
+function indexLinks(content: string, terms: readonly string[]): string[] {
+  const links = new Map<string, number>();
+  for (const match of content.matchAll(/^.*\[[^\]\n]+\]\((pages\/[^)\n]+\.md)\).*$/gmu)) {
+    const page = match[1];
+    if (!page) continue;
+    const line = match[0].toLocaleLowerCase();
+    links.set(page, terms.filter((term) => line.includes(term)).length);
   }
+  return [...links.keys()].sort((a, b) => (links.get(b) ?? 0) - (links.get(a) ?? 0));
+}
+
+export function searchWikiForRecall(input: WikiRecallQuery): WikiRecallResult {
+  const resolved = resolveWikiTopic(input.topicsDir, input.selector, input.query, input.keywords, input.principal);
+  if (resolved.status === "ambiguous") return { status: "ambiguous", items: [], reason: "wiki-topic-ambiguous" };
   if (resolved.topic === null) return { status: "missing", items: [], reason: "wiki-topic-missing" };
   const meta = readTopicMeta(input.topicsDir, resolved.topic);
-  if (meta === null) return { status: "missing", items: [], reason: "wiki-topic-missing" };
-  if (meta.owner !== null && meta.owner !== input.principal) {
-    return { status: "unreadable", items: [], reason: "wiki-topic-owner-mismatch" };
+  if (meta?.owner !== input.principal) return { status: "missing", items: [], reason: "wiki-topic-missing" };
+  const wiki = new WikiStore({ owner: input.principal, topicsDir: input.topicsDir, stateDir: input.stateDir });
+  if (wiki.incompleteTopics().has(meta.topic)) return { status: "unreadable", items: [], reason: "wiki-topic-incomplete" };
+
+  let index: string;
+  try {
+    const path = resolveTopicFile(input.topicsDir, meta.topic, "index.md").path;
+    index = readTopicFile(path, 64 * 1024);
+  } catch {
+    return { status: "unreadable", items: [], reason: "wiki-index-unreadable" };
   }
-  const files = listWikiFiles(meta.path)
-    .filter((file) => file === "index.md" || file === "synthesis.md" || file === "open-questions.md" || file.startsWith("pages/"))
-    .slice(0, MAX_PAGES);
   const terms = termsOf(input.query, input.keywords);
-  const scored: Array<{ page: string; content: string; version: string; score: number }> = [];
-  for (const page of files) {
-    if (input.deadlineAt !== undefined && Date.now() > input.deadlineAt) break;
+  // Allow the directly edited vault to contain pages awaiting their index entry.
+  const pages = new Set(["index.md", ...indexLinks(index, terms), "synthesis.md", "open-questions.md"]);
+  if (pages.size < MAX_PAGES) {
+    for (const path of listWikiFiles(meta.path).filter((file) => file.startsWith("pages/"))) pages.add(path);
+  }
+  const scored: Array<{ item: WikiRecallItem; content: string }> = [];
+  for (const page of [...pages].slice(0, MAX_PAGES)) {
+    if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) break;
     let content: string;
     try {
-      content = readTopicFile(join(meta.path, page), 16 * 1024);
+      const path = resolveTopicFile(input.topicsDir, meta.topic, page).path;
+      content = page === "index.md" ? index : readTopicFile(path, 64 * 1024);
     } catch {
       continue;
     }
@@ -125,60 +149,68 @@ export function searchWikiForRecall(input: WikiRecallQuery): WikiRecallResult {
     for (const term of terms) score += haystack.split(term).length - 1;
     if (score <= 0 && input.selector !== undefined) score = 0.25;
     if (score <= 0) continue;
-    scored.push({ page, content, version: hashWikiContent(content), score });
-  }
-  scored.sort((a, b) => b.score - a.score || a.page.localeCompare(b.page));
-  const limit = Math.min(Math.max(input.limit ?? 3, 1), 4);
-  const items: WikiRecallItem[] = [];
-  for (const entry of scored.slice(0, limit)) {
-    const artifact = `topics/${meta.topic}/${entry.page}`;
-    items.push({
-      key: `artifact:${input.principal}:${artifact}:${entry.version}`,
-      ref: { kind: "artifact", owner: input.principal, artifact, contentVersion: entry.version },
+    const version = hashWikiContent(content);
+    const artifact = `topics/${meta.topic}/${page}`;
+    const key = `artifact:${input.principal}:${artifact}:${version}`;
+    if (input.excludeRefKeys?.has(key)) continue;
+    const excerpt = excerptOf(content, terms);
+    scored.push({ content, item: {
+      key,
+      ref: { kind: "artifact", owner: input.principal, artifact, contentVersion: version },
       docId: null,
-      excerpt: excerptOf(entry.content, terms),
+      excerpt: input.evidence === undefined ? excerpt : markUnavailableWikiCitations(excerpt, input.evidence.db, input.principal),
       authority: "wiki",
       scope: JSON.stringify({ scope: "wiki", topic: meta.topic }),
       currentness: "current",
-      rationale: `topic wiki ${meta.title} page ${entry.page}`,
-      provenance: `wiki ${meta.topic}/${entry.page} @${entry.version.slice(0, 12)}`,
+      rationale: `topic wiki ${meta.title} page ${page}`,
+      provenance: `wiki ${meta.topic}/${page} @${version.slice(0, 12)}`,
       sourceRefs: [],
       sourceMessageIds: [],
       weaker: false,
       required: false,
-      score: entry.score,
+      score,
+    } });
+  }
+  scored.sort((a, b) => b.item.score - a.item.score || a.item.key.localeCompare(b.item.key));
+  const selected = scored.slice(0, Math.min(Math.max(input.limit ?? 3, 1), 4));
+  const items = selected.map(({ item }) => item);
+  if (selected.length > 0) items.push(...episodeEvidence(input, selected.map(({ content }) => content).join("\n")));
+  return { status: items.length > 0 ? "completed" : "missing", items, ...(items.length === 0 ? { reason: "wiki-no-matching-pages" } : {}) };
+}
+
+function episodeEvidence(input: WikiRecallQuery, content: string): WikiRecallItem[] {
+  if (input.evidence === undefined) return [];
+  const { db, generation } = input.evidence;
+  const find = db.prepare(`SELECT id, safe_text, scope, authority FROM recall_documents
+    WHERE owner = ? AND generation = ? AND layer = 'episode' AND record_id = ? AND source_version = ?`);
+  const items: WikiRecallItem[] = [];
+  for (const { ref, status } of citationStatuses(content, db, input.principal)) {
+    if (items.length >= 3 || (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt)) break;
+    if (status !== "available" || input.excludeRefKeys?.has(ref)) continue;
+    const parsed = parseWikiEpisodeRef(ref, input.principal);
+    if (!parsed) continue;
+    const row = find.get(input.principal, generation, parsed.episodeId, parsed.version) as
+      | { id: number; safe_text: string; scope: string; authority: string }
+      | undefined;
+    if (!row?.safe_text.trim()) continue;
+    items.push({
+      key: ref,
+      ref: { kind: "db", layer: "episode", recordId: parsed.episodeId, owner: input.principal, version: parsed.version },
+      docId: row.id,
+      excerpt: excerptOf(row.safe_text, []),
+      authority: row.authority,
+      scope: row.scope,
+      currentness: "current",
+      rationale: "episode cited by a topic wiki page",
+      provenance: "owned episode projection",
+      sourceRefs: [],
+      sourceMessageIds: [],
+      weaker: false,
+      required: false,
+      score: 0.25,
     });
   }
-  if (items.length === 0) {
-    // An explicit topic still returns its index as the entry page when no
-    // page body matches the query; the index is the catalog.
-    if (input.selector !== undefined) {
-      try {
-        const content = readTopicFile(join(meta.path, "index.md"), 16 * 1024);
-        const version = hashWikiContent(content);
-        const artifact = `topics/${meta.topic}/index.md`;
-        items.push({
-          key: `artifact:${input.principal}:${artifact}:${version}`,
-          ref: { kind: "artifact", owner: input.principal, artifact, contentVersion: version },
-          docId: null,
-          excerpt: excerptOf(content, terms),
-          authority: "wiki",
-          scope: JSON.stringify({ scope: "wiki", topic: meta.topic }),
-          currentness: "current",
-          rationale: `topic wiki ${meta.title} index`,
-          provenance: `wiki ${meta.topic}/index.md @${version.slice(0, 12)}`,
-          sourceRefs: [],
-          sourceMessageIds: [],
-          weaker: false,
-          required: false,
-          score: 0.1,
-        });
-      } catch {
-        return { status: "unreadable", items: [], reason: "wiki-index-unreadable" };
-      }
-    }
-  }
-  return { status: items.length > 0 ? "completed" : "missing", items, ...(items.length === 0 ? { reason: "wiki-no-matching-pages" } : {}) };
+  return items;
 }
 
 /** Publication gate for one wiki artifact ref. */
