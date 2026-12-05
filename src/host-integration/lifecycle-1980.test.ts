@@ -9,6 +9,7 @@ import { HostSessionStateStore } from "./session-state.js";
 import type { ExecutionIdentity } from "./types.js";
 import { buildRecallProjection } from "../recall-projection-build.js";
 import { inspectPersonal } from "../personal-controls.js";
+import { storeDurable } from "../personal-durable.js";
 import { AbmindService } from "../abmind-service.js";
 import { ABMIND_PROTOCOL_VERSION } from "../abmind-protocol.js";
 
@@ -186,6 +187,40 @@ describe("#1980 lifecycle corrections and reactions", () => {
     const event = db.prepare("SELECT memory_type, content, authority FROM long_term_memories WHERE memory_type = 'event'").get() as
       | { memory_type: string; content: string; authority: string } | undefined;
     expect(event).toMatchObject({ content: "The move was cancelled", authority: "user_statement" });
+  });
+
+  it("stores a close outcome event in the closed memory's scope", async () => {
+    const db = getMemoryDb(mm)!;
+    const messageId = Number(db.prepare(
+      "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES (?, 'scope-close', 'user', 'At work I only drink tea', ?)",
+    ).run(PRINCIPAL, Date.now()).lastInsertRowid);
+    const stored = storeDurable(db, {
+      userId: PRINCIPAL,
+      memoryType: "preference",
+      content: "User drinks tea at work",
+      authority: "user_statement",
+      authorityBasis: "owner statement",
+      applicabilityScope: { scope: "work" },
+      evidence: [{ kind: "user_message", ref: `messages:${messageId}`, excerpt: "At work I only drink tea", classification: 1 }],
+      topic: "drinks",
+      actorId: "test",
+    });
+    const ref = `db:durable:${stored.id}:${PRINCIPAL}:1`;
+
+    lifecycle.correct({ identity: identity(), ref, action: "close", outcome: "The work tea habit ended" });
+    const completed = lifecycle.completeTurn({
+      identity: identity(),
+      turn: { kind: "user" },
+      user: { content: "I stopped drinking tea at work" },
+      assistant: { content: "Noted" },
+    });
+    expect(completed.status).toBe("recorded");
+
+    const event = db.prepare(
+      "SELECT applicability_scope, topic FROM long_term_memories WHERE memory_type = 'event'",
+    ).get() as { applicability_scope: string; topic: string | null };
+    expect(event.applicability_scope).toBe('{"scope":"work"}');
+    expect(event.topic).toBe("drinks");
   });
 
   it("replays a redelivered reaction through the request ledger without a second delta", async () => {

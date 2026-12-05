@@ -377,6 +377,7 @@ await runCliRaw(import.meta.url, {
               content: outcome,
               authority: "user_statement",
               authorityBasis: `owner CLI close of durable ${memoryId}`,
+              applicabilityScope: JSON.parse(current.applicability_scope) as Record<string, unknown>,
               evidence,
               classification: current.classification,
               ...(current.topic ? { topic: current.topic } : {}),

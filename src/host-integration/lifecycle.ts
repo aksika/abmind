@@ -826,10 +826,14 @@ export class HostMemoryLifecycle {
       const memoryId = Number(match[1]);
       const expectedRevision = Number(match[3]);
       const row = db.prepare(
-        `SELECT content, revision, classification, superseded_by_id, valid_to, topic
+        `SELECT content, revision, classification, superseded_by_id, valid_to, topic, applicability_scope
          FROM long_term_memories WHERE id = ? AND user_id = ?`,
       ).get(memoryId, identity.principalId) as
-        | { content: string; revision: number; classification: number; superseded_by_id: number | null; valid_to: string | null; topic: string | null }
+        | {
+            content: string; revision: number; classification: number;
+            superseded_by_id: number | null; valid_to: string | null; topic: string | null;
+            applicability_scope: string;
+          }
         | undefined;
       if (!row) {
         diagnostics.push(makeDiagnostic("completeTurn", "CORRECTION_DISCARDED", `durable ${memoryId} no longer exists`));
@@ -872,6 +876,7 @@ export class HostMemoryLifecycle {
               content: correction.outcome.trim(),
               authority: "user_statement",
               authorityBasis: `owner turn ${executionId} closed durable ${memoryId}`,
+              applicabilityScope: JSON.parse(row.applicability_scope) as Record<string, unknown>,
               evidence,
               classification: row.classification,
               ...(row.topic ? { topic: row.topic } : {}),
