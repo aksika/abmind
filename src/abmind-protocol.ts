@@ -351,6 +351,10 @@ export interface AbmindMethodMap {
     input: { action: DoctorRepairAction };
     output: DoctorRepairResult;
   };
+  "operator.requestRecallVectors": {
+    input: { databaseId: string };
+    output: { status: "scheduled" | "wrong_database" | "unavailable" };
+  };
 }
 
 // #1452 — doctor types
@@ -513,6 +517,7 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   // #1452 — operator diagnostics contracts
   "operator.diagnose": { domain: "operator", mutation: "read", capability: "doctor_diagnose", maxInputBytes: 1024, maxOutputBytes: RESPONSE_MAX_BYTES },
   "operator.repair": { domain: "operator", mutation: "mutate", capability: "doctor_fix", maxInputBytes: 4096, maxOutputBytes: 65536 },
+  "operator.requestRecallVectors": { domain: "operator", mutation: "mutate", capability: "recall_vector_maintenance", maxInputBytes: 1024, maxOutputBytes: 1024 },
 };
 
 export function isMutatingMethod(method: AbmindMethod): boolean {

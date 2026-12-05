@@ -28,10 +28,13 @@ export function isMethodAllowed(
   const entry = METHOD_REGISTRY[method];
   if (!entry) return false;
 
-  // #1660: sealed plaintext resolution is unavailable to signed peers. The
-  // grant never lists it, and this hard exclusion holds even if a forged
-  // grant tries to include it.
-  if (context.authenticatedBy === "signed_peer" && (method === "private.resolveSealedSecret" || method === "private.findSealedSecrets")) {
+  // Sealed access and daemon-local vector upkeep stay local even when a
+  // signed peer's grant lists them.
+  if (context.authenticatedBy === "signed_peer" && (
+    method === "private.resolveSealedSecret"
+    || method === "private.findSealedSecrets"
+    || method === "operator.requestRecallVectors"
+  )) {
     return false;
   }
 

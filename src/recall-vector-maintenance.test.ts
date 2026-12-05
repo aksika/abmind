@@ -14,7 +14,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { AbmindServiceHost } from "./abmind-service-host.js";
-import { InjectableProcessIdentity } from "./abmind-owner-lease.js";
+import { canonicalDatabaseIdentity, InjectableProcessIdentity } from "./abmind-owner-lease.js";
+import { AbmindClient } from "./abmind-client.js";
+import { LocalEndpointServer } from "./local-endpoint-server.js";
+import { LocalTransport } from "./local-transport.js";
 import { ABMIND_PROTOCOL_VERSION, type AbmindRequestV1, type ServiceCallContext } from "./abmind-protocol.js";
 import { _resetAbmindEnv } from "./env-schema.js";
 import { initializeDatabase } from "./memory-db.js";
@@ -311,6 +314,62 @@ describe("daemon recall vector upkeep", () => {
       await waitFor(() => host.sleepCoordinator!.getStatus().state !== "running", 10_000);
       await waitFor(() => vectorCount(db) === 1);
     } finally {
+      await host.stop();
+    }
+  });
+
+  it("accepts local requests only for its database and schedules vector upkeep", async () => {
+    const host = await startDaemonHost(tmpDir);
+    const socketPath = join(tmpDir, "notify.sock");
+    const server = new LocalEndpointServer({ socketPath, service: host.service! });
+    const client = new AbmindClient(new LocalTransport(socketPath));
+    try {
+      const db = getMemoryDb(host.manager!);
+      if (!db) throw new Error("host database missing");
+      setPersonalState(db, "ready", { reason: "vector maintenance test ready" });
+      expect(buildRecallProjection(db, OWNER, { verifiedBackup: true }).ok).toBe(true);
+      seedDurable(db, "the boat leaves at nine");
+      await server.start();
+
+      const databaseId = canonicalDatabaseIdentity(join(tmpDir, "memory.db"));
+      const remoteContext: ServiceCallContext = {
+        principalId: "remote", role: "peer", authenticatedBy: "signed_peer",
+        grantedDomains: new Set(["system", "operator"]), capabilities: new Set(["recall_vector_maintenance"]),
+      };
+      const negotiated = await host.service!.handle({
+        version: ABMIND_PROTOCOL_VERSION, requestId: "remote-negotiate", method: "system.negotiate", payload: {},
+      }, remoteContext);
+      expect(negotiated.ok).toBe(true);
+      if (negotiated.ok) expect(negotiated.result.methods).not.toContain("operator.requestRecallVectors");
+      const denied = await host.service!.handle({
+        version: ABMIND_PROTOCOL_VERSION, requestId: "remote", method: "operator.requestRecallVectors",
+        idempotencyKey: "remote", payload: { databaseId },
+      }, remoteContext);
+      expect(denied).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+      const localContext: ServiceCallContext = {
+        principalId: "local", role: "local_user", authenticatedBy: "local_peer",
+        grantedDomains: new Set(["operator"]), capabilities: new Set(),
+      };
+      const withoutCapability = await host.service!.handle({
+        version: ABMIND_PROTOCOL_VERSION, requestId: "no-capability", method: "operator.requestRecallVectors",
+        idempotencyKey: "no-capability", payload: { databaseId },
+      }, localContext);
+      expect(withoutCapability).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+      const invalid = await host.service!.handle({
+        version: ABMIND_PROTOCOL_VERSION, requestId: "invalid", method: "operator.requestRecallVectors",
+        idempotencyKey: "invalid", payload: { databaseId: "invalid" },
+      }, { ...localContext, capabilities: new Set(["recall_vector_maintenance"]) });
+      expect(invalid).toMatchObject({ ok: false, error: { code: "validation_error" } });
+      expect(await client.operator.requestRecallVectors({ databaseId: "0".repeat(64) }, "wrong-db"))
+        .toEqual({ status: "wrong_database" });
+      expect(vectorCount(db)).toBe(0);
+
+      expect(await client.operator.requestRecallVectors({ databaseId }, "same-db"))
+        .toEqual({ status: "scheduled" });
+      await waitFor(() => vectorCount(db) === 1);
+    } finally {
+      await client.close();
+      await server.stop();
       await host.stop();
     }
   });

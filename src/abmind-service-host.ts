@@ -6,7 +6,7 @@ import { MemoryManager, getMemoryDb } from "./memory-manager.js";
 import { ensureInitialized } from "./ensure-initialized.js";
 import { AbmindService } from "./abmind-service.js";
 import type { ServiceCallContext, DomainName } from "./abmind-protocol.js";
-import { createOwnerLease, createProcessIdentityProvider, cleanTombstones, getCanonicalLeaseDir, type OwnerLease, type ProcessIdentityProvider } from "./abmind-owner-lease.js";
+import { canonicalDatabaseIdentity, createOwnerLease, createProcessIdentityProvider, cleanTombstones, getCanonicalLeaseDir, type OwnerLease, type ProcessIdentityProvider } from "./abmind-owner-lease.js";
 import { EmbeddedTransport } from "./embedded-transport.js";
 import { AbmindClient } from "./abmind-client.js";
 import { logError, logInfo, setStderrPolicy } from "./mem-logger.js";
@@ -307,6 +307,7 @@ export class AbmindServiceHost {
       });
 
       const { buildCommit, releaseId } = readActiveReleaseMeta();
+      const databaseId = canonicalDatabaseIdentity(dbPath);
       const service = new AbmindService({
         serverInstanceId,
         mode: this.config_.mode,
@@ -319,6 +320,16 @@ export class AbmindServiceHost {
           this.vectorMaintainer_?.requestRun("direct-store", {
             debounceMs: DURABLE_STORE_VECTOR_DEBOUNCE_MS,
           });
+        },
+        onRecallVectorRequest: (requestedDatabaseId) => {
+          // A configured endpoint can target a different installation; never
+          // acknowledge upkeep for a database this daemon does not own.
+          if (requestedDatabaseId !== databaseId) return "wrong_database";
+          if (this.state_ !== "started" || !this.vectorMaintainer_) return "unavailable";
+          this.vectorMaintainer_.requestRun("external-update", {
+            debounceMs: DURABLE_STORE_VECTOR_DEBOUNCE_MS,
+          });
+          return "scheduled";
         },
         buildCommit,
         releaseId,

@@ -570,6 +570,12 @@ function validateRepairPayload(payload: unknown): string | null {
   return validActions.includes(p.action as string) ? null : `unknown repair action: ${p.action}`;
 }
 
+function validateRecallVectorRequest(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return "Payload must be an object";
+  const databaseId = (payload as Record<string, unknown>)["databaseId"];
+  return typeof databaseId === "string" && /^[a-f0-9]{64}$/.test(databaseId) ? null : "Invalid database identity";
+}
+
 // #1885: the validator map replaces the old per-method switch. It is
 // exhaustive over AbmindMethod: adding or removing a registry method fails
 // compilation until its entry is added or removed here.
@@ -629,6 +635,7 @@ const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "sleep.runtime.close": acceptAnyPayload,
   "operator.diagnose": acceptAnyPayload,
   "operator.repair": validateRepairPayload,
+  "operator.requestRecallVectors": validateRecallVectorRequest,
 };
 
 export function validatePayload(method: AbmindMethod, payload: unknown): string | null {

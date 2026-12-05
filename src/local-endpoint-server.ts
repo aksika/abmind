@@ -289,7 +289,7 @@ export class LocalEndpointServer {
           role: "local_user",
           grantedDomains: new Set(["system", "private", "operational", "operator"]),
           capabilities: new Set([
-            "rebuild_fts", "doctor_diagnose", "doctor_fix",
+            "rebuild_fts", "doctor_diagnose", "doctor_fix", "recall_vector_maintenance",
             "sleep_start", "sleep_status", "sleep_resume", "sleep_cancel",
             "sleep_events", "sleep_runtime_provider",
           ]),
@@ -303,7 +303,7 @@ export class LocalEndpointServer {
       role: "local_user",
       grantedDomains: new Set(["system", "private", "operational", "operator"]),
       capabilities: new Set([
-        "rebuild_fts", "doctor_diagnose", "doctor_fix",
+        "rebuild_fts", "doctor_diagnose", "doctor_fix", "recall_vector_maintenance",
         "sleep_start", "sleep_status", "sleep_resume", "sleep_cancel",
         "sleep_events", "sleep_runtime_provider",
       ]),

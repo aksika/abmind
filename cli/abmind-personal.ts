@@ -18,6 +18,7 @@ import { loadMemoryConfig } from "../src/memory-config.js";
 import { initializeDatabase, registerFunctions } from "../src/memory-db.js";
 import { ensureInitialized } from "../src/ensure-initialized.js";
 import { requireNativeDep } from "./lib/native-dep.js";
+import { notifyRecallVectorDaemon } from "./lib/recall-vector-notify.js";
 
 const FLAGS: readonly FlagSpec[] = [
   { name: "action", type: "string" },
@@ -312,6 +313,7 @@ await runCliRaw(import.meta.url, {
             ...(applicabilityScope !== undefined ? { applicabilityScope } : {}),
             evidence, actorId: `cli:personal:${owner}`,
           });
+          await notifyRecallVectorDaemon(memoryDir);
           console.log(JSON.stringify({ ok: true, result }));
         } catch (err) {
           console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
@@ -442,7 +444,9 @@ await runCliRaw(import.meta.url, {
             process.exitCode = 1;
             return;
           }
-          console.log(JSON.stringify({ ok: true, result: buildRecallProjection(db, primaryOwner, { verifiedBackup: true }) }));
+          const result = buildRecallProjection(db, primaryOwner, { verifiedBackup: true });
+          if (result.ok) await notifyRecallVectorDaemon(memoryDir);
+          console.log(JSON.stringify({ ok: true, result }));
           return;
         }
         // Derived-only backfill: computes missing serving-generation doc

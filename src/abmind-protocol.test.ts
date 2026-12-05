@@ -62,7 +62,8 @@ describe("abmind-protocol", () => {
     expect(methods).toContain("private.dreamQuestions.dismiss");
     expect(methods).toContain("private.actions.list");
     expect(methods).toContain("private.actions.dismiss");
-    expect(methods.length).toBe(55);
+    expect(methods).toContain("operator.requestRecallVectors");
+    expect(methods.length).toBe(56);
   });
 
   it("assigns correct domains to system methods", () => {
@@ -105,6 +106,7 @@ describe("abmind-protocol", () => {
     expect(isIdempotencyRequired("operational.getMemory")).toBe(false);
     expect(isIdempotencyRequired("operational.revise")).toBe(true);
     expect(isIdempotencyRequired("operational.retire")).toBe(true);
+    expect(isIdempotencyRequired("operator.requestRecallVectors")).toBe(true);
   });
 
   it("returns false for unknown methods in isIdempotencyRequired", () => {

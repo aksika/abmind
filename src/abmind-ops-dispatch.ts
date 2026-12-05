@@ -536,7 +536,8 @@ export type OpsHandlerMethod =
   | "sleep.runtime.fail"
   | "sleep.runtime.close"
   | "operator.diagnose"
-  | "operator.repair";
+  | "operator.repair"
+  | "operator.requestRecallVectors";
 
 export const OPS_HANDLERS: {
   [K in OpsHandlerMethod]: (
@@ -579,6 +580,9 @@ export const OPS_HANDLERS: {
   "sleep.runtime.close": (deps, input) => dispatchSleep(deps.sleepCoordinator!, "sleep.runtime.close", input),
   "operator.diagnose": (deps) => dispatchDiagnose(deps.manager),
   "operator.repair": (deps, input) => dispatchRepair(deps.manager, input),
+  "operator.requestRecallVectors": (deps, input) => ({
+    status: deps.onRecallVectorRequest?.(input.databaseId) ?? "unavailable",
+  }),
 };
 
 // Compile-time proof that the subset lists real methods (a typo fails here,

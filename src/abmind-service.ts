@@ -68,6 +68,8 @@ export interface AbmindServiceConfig {
    * best-effort and never changes the store outcome.
    */
   onDurableStoreSettled?: () => void;
+  /** Request daemon-owned vector upkeep for this database. */
+  onRecallVectorRequest?: (databaseId: string) => "scheduled" | "wrong_database" | "unavailable";
   /** Build identity from active release metadata (null for source builds). */
   buildCommit?: string | null;
   releaseId?: string | null;
@@ -101,6 +103,7 @@ export interface ServiceDispatchDeps {
   sessionState: HostSessionStateStore;
   operational: OperationalMemoryApi | null;
   sleepCoordinator: SleepCoordinator | null;
+  onRecallVectorRequest: AbmindServiceConfig["onRecallVectorRequest"];
   serviceInfo: () => ServiceInfo;
 }
 
@@ -129,6 +132,7 @@ export class AbmindService {
   private startTime = Date.now();
   private readonly sleepCoordinator: SleepCoordinator | null;
   private readonly onDurableStoreSettled_: (() => void) | null;
+  private readonly onRecallVectorRequest_: AbmindServiceConfig["onRecallVectorRequest"];
   private readonly buildCommit_: string | null;
   private readonly releaseId_: string | null;
   private traceSeq = 0;
@@ -148,6 +152,7 @@ export class AbmindService {
     this.ledger = config.requestLedgerDb ? new AbmindRequestLedger(config.requestLedgerDb) : null;
     this.sleepCoordinator = config.sleepCoordinator ?? null;
     this.onDurableStoreSettled_ = config.onDurableStoreSettled ?? null;
+    this.onRecallVectorRequest_ = config.onRecallVectorRequest;
     this.lifecycleOwners = new Set(config.lifecycleWriteOwners ?? []);
     this.buildCommit_ = config.buildCommit ?? null;
     this.releaseId_ = config.releaseId ?? null;
@@ -303,6 +308,7 @@ export class AbmindService {
     context: ServiceCallContext,
     method?: K,
   ): boolean {
+    if (method === "operator.requestRecallVectors" && context.authenticatedBy === "signed_peer") return false;
     if (!context.grantedDomains.has(entry.domain)) return false;
     if (context.allowedMethods && method && !context.allowedMethods.has(method)) return false;
     return !entry.capability || context.capabilities?.has(entry.capability) === true;
@@ -505,6 +511,7 @@ export class AbmindService {
       sessionState: this.sessionState,
       operational: this.operational,
       sleepCoordinator: this.sleepCoordinator,
+      onRecallVectorRequest: this.onRecallVectorRequest_,
       serviceInfo: () => this.serviceInfo(),
     };
     const table: {

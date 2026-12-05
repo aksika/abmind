@@ -140,6 +140,7 @@ export class AbmindClientError extends Error {
 export interface AbmindOperatorApi {
   diagnose(): Promise<{ checks: DoctorCheckResult[] }>;
   repair(action: DoctorRepairAction, idempotencyKey?: string): Promise<DoctorRepairResult>;
+  requestRecallVectors(input: { databaseId: string }, idempotencyKey?: string): Promise<{ status: "scheduled" | "wrong_database" | "unavailable" }>;
 }
 
 export interface AbmindLifecycleApi {
@@ -235,6 +236,7 @@ export class AbmindClient {
     this.operator = {
       diagnose: () => this.call("operator.diagnose", {}),
       repair: (action, key) => this.call("operator.repair", { action }, key),
+      requestRecallVectors: (input, key) => this.call("operator.requestRecallVectors", input, key),
     };
 
     this.lifecycle = {
