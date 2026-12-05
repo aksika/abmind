@@ -322,6 +322,23 @@ export function regenerateEmotionalProfile(
   }
   const section = buildEmotionalProfileSection(db, owner);
   if (!section) return { updated: false, reason: "emotion-data-unavailable", topics: 0, tags: 0 };
+  if (section.lines.length === 0) {
+    // Distinguish a quiet period from a scope/eligibility change. With no
+    // tagged durable anywhere, keep the previous section (B9). With tagged
+    // rows that are only work-scoped, sealed or expired, the general section
+    // is stale and must be removed rather than left behind.
+    let anyTagged = false;
+    try {
+      anyTagged = db.prepare(
+        `SELECT 1 FROM long_term_memories
+         WHERE user_id = ? AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
+         LIMIT 1`,
+      ).get(owner) !== undefined;
+    } catch {
+      return { updated: false, reason: "emotion-data-unavailable", topics: 0, tags: 0 };
+    }
+    if (!anyTagged) return { updated: false, reason: "no-emotion-data", topics: 0, tags: 0 };
+  }
   const next = upsertGeneratedProfileSection(before, section.lines);
   if (next === before) return { updated: false, reason: "unchanged", topics: section.topics, tags: section.tags };
   let current: string;
