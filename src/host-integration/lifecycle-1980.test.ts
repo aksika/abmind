@@ -9,6 +9,8 @@ import { HostSessionStateStore } from "./session-state.js";
 import type { ExecutionIdentity } from "./types.js";
 import { buildRecallProjection } from "../recall-projection-build.js";
 import { inspectPersonal } from "../personal-controls.js";
+import { AbmindService } from "../abmind-service.js";
+import { ABMIND_PROTOCOL_VERSION } from "../abmind-protocol.js";
 
 const PRINCIPAL = "user-a";
 const WRITER = "writer-a";
@@ -109,6 +111,24 @@ describe("#1980 lifecycle corrections and reactions", () => {
     expect(row.content).toBe("User prefers tabs");
   });
 
+  it("drops a held correction across a daemon-state restart", async () => {
+    const { id, ref } = await store("User prefers tabs");
+    lifecycle.correct({ identity: identity(), ref, action: "correct", text: "User prefers spaces" });
+    const restarted = new HostMemoryLifecycle(mm, {
+      writerId: WRITER,
+      sessionState: new HostSessionStateStore(),
+    });
+    const completed = restarted.completeTurn({
+      identity: identity(),
+      turn: { kind: "user" },
+      user: { content: "No, I use spaces" },
+      assistant: { content: "Noted" },
+    });
+    expect(completed.status).toBe("recorded");
+    const row = getMemoryDb(mm)!.prepare("SELECT content FROM long_term_memories WHERE id = ?").get(id) as { content: string };
+    expect(row.content).toBe("User prefers tabs");
+  });
+
   it("closes a memory, removes it from the active projection, and stores the outcome event", async () => {
     const { id, ref } = await store("User plans to move to Berlin");
     const db = getMemoryDb(mm)!;
@@ -133,6 +153,40 @@ describe("#1980 lifecycle corrections and reactions", () => {
     const event = db.prepare("SELECT memory_type, content, authority FROM long_term_memories WHERE memory_type = 'event'").get() as
       | { memory_type: string; content: string; authority: string } | undefined;
     expect(event).toMatchObject({ content: "The move was cancelled", authority: "user_statement" });
+  });
+
+  it("replays a redelivered reaction through the request ledger without a second delta", async () => {
+    const { id, ref } = await store("User enjoys pairing sessions");
+    const db = getMemoryDb(mm)!;
+    const service = new AbmindService({
+      serverInstanceId: "reaction-ledger",
+      mode: "embedded",
+      manager: mm,
+      operational: null,
+      requestLedgerDb: db,
+      lifecycleWriteOwners: [WRITER],
+    });
+    const context = {
+      principalId: PRINCIPAL,
+      role: "local_user" as const,
+      grantedDomains: new Set(["private", "system"] as const),
+      authenticatedBy: "local_peer" as const,
+    };
+    const request = {
+      version: ABMIND_PROTOCOL_VERSION,
+      requestId: "react-1",
+      method: "private.lifecycleReact" as const,
+      idempotencyKey: "react-emojis-once",
+      payload: { identity: identity({ automaticWriteOwner: PRINCIPAL }), emojis: ["❤️"], supportRefs: [ref] },
+    };
+    const first = await service.handle(request, context);
+    const second = await service.handle({ ...request, requestId: "react-2" }, context);
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    const row = db.prepare("SELECT emotion_score, emotion_tags FROM long_term_memories WHERE id = ?").get(id) as
+      { emotion_score: number; emotion_tags: string };
+    expect(row.emotion_score).toBe(5);
+    expect(JSON.parse(row.emotion_tags)).toEqual(["joy", "love"]);
   });
 
   it("clamps reaction deltas and adds each tag once", async () => {

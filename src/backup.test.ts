@@ -297,10 +297,14 @@ describe("backup/restore", () => {
     const msgId = Number(db.prepare(
       "INSERT INTO messages (user_id, session_id, role, content, timestamp) VALUES ('user1', 's1', 'user', 'I prefer tea', 1000)",
     ).run().lastInsertRowid);
-    const stored = storeDurable(db, { userId: "user1", memoryType: "fact", content: "prefers tea",
+    const stored = storeDurable(db, {
+      userId: "user1", memoryType: "fact", content: "prefers tea",
       authority: "user_statement", authorityBasis: "verbatim quote",
+      emotionScore: 3, emotionTags: ["joy", "trust"], emotionContext: "shared a routine",
+      confidence: 4, importanceFlags: ["preference"], topic: "drinks", keywords: ["tea", "morning"],
       evidence: [{ kind: "user_message", ref: String(msgId), excerpt: "I prefer tea", classification: 1 }],
-      actorId: "round-trip" });
+      actorId: "round-trip",
+    });
     expect(stored.revision).toBe(1);
     const episode = createEpisode(db, { userId: "user1", topic: "drinks", startTs: 1000, endTs: 1000,
       sessionIds: ["s1"], sourceMessageIds: [msgId],
@@ -322,6 +326,21 @@ describe("backup/restore", () => {
     expect((db.prepare("SELECT COUNT(*) as c FROM short_term_memories").get() as { c: number }).c).toBe(1);
     expect((db.prepare("SELECT COUNT(*) as c FROM messages").get() as { c: number }).c).toBe(1);
     expect(result.restoredOwners).toEqual(["user1"]);
+    const restored = db.prepare(
+      `SELECT emotion_score, emotion_tags, emotion_context, confidence, importance_flags,
+              topic, keywords, created_by
+       FROM long_term_memories WHERE id = ?`,
+    ).get(stored.id) as Record<string, unknown>;
+    expect(restored).toMatchObject({
+      emotion_score: 3,
+      emotion_context: "shared a routine",
+      confidence: 4,
+      topic: "drinks",
+      created_by: "round-trip",
+    });
+    expect(JSON.parse(restored["emotion_tags"] as string)).toEqual(["joy", "trust"]);
+    expect(JSON.parse(restored["importance_flags"] as string)).toEqual(["preference"]);
+    expect(JSON.parse(restored["keywords"] as string)).toEqual(["tea", "morning"]);
 
     const built = buildRecallProjection(db, "user1", { verifiedBackup: true });
     expect(built.ok).toBe(true);

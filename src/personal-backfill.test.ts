@@ -97,6 +97,26 @@ describe("#1980 legacy metadata backfill", () => {
     expect(second.skipped).toBe(1);
   });
 
+  it("matches a re-owned row through the reviewed reownedFrom owner object", () => {
+    legacy.prepare(
+      "INSERT INTO extracted_memories (id, user_id, topic, preserved_keyword) VALUES (2, 'legacy-owner', 'coding', 'release')",
+    ).run();
+    db.prepare(
+      `INSERT INTO long_term_memories
+        (user_id, memory_type, content, authority, applicability_scope, provenance, evidence,
+         classification, created_at, updated_at)
+       VALUES (?, 'fact', 're-owned fact', 'inference', '{"scope":"general"}', ?, '[]', 1, ?, ?)`,
+    ).run(
+      OWNER,
+      JSON.stringify({ legacyId: 2, reownedFrom: { owner: "legacy-owner", to: OWNER } }),
+      Date.now(),
+      Date.now(),
+    );
+    const inspection = inspectLegacyBackfill(db, legacy);
+    expect(inspection.mapped).toBe(1);
+    expect(inspection.unmappedLegacyIds).toEqual([]);
+  });
+
   it("fills topic and origin of a pre-#1980 new-model row from its own provenance", () => {
     // Post-conversion rows written before #1980 carried topic/actor only in
     // provenance; the backfill restores them without a legacy source row.

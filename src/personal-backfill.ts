@@ -81,6 +81,16 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
+/** Re-own provenance stores either an owner string or a reviewed owner object. */
+function reownedOwner(value: unknown): string | null {
+  const direct = asString(value);
+  if (direct !== null) return direct;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return asString((value as Record<string, unknown>)["owner"]);
+  }
+  return null;
+}
+
 function liveRows(db: Database.Database): LiveRow[] {
   return db.prepare(
     `SELECT id, user_id, provenance, classification, content, emotion_score, emotion_tags,
@@ -114,7 +124,7 @@ function matchRows(live: LiveRow[], legacyRows: Map<string, Record<string, unkno
     const legacy = legacyRows.get(key);
     if (!legacy) continue;
     const legacyOwner = asString(legacy["user_id"]);
-    const reownedFrom = asString(provenance["reownedFrom"]);
+    const reownedFrom = reownedOwner(provenance["reownedFrom"]);
     if (legacyOwner !== row.user_id && legacyOwner !== reownedFrom) continue;
     matched.push({ live: row, legacy, provenance });
     seenLegacy.add(key);
