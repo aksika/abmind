@@ -50,8 +50,9 @@ export function readDeclaredTopicProfiles(topicsDir: string, owner?: string): De
         // one contributes no profile rather than failing the sleep pass.
       }
     }
-    const normalized = `${meta.title}. ${description}`.replace(/\s+/gu, " ").trim().slice(0, WIKI_MAX_PROFILE_CHARS);
-    if (normalized.length <= meta.title.length + 2) continue;
+    const prefix = description.toLocaleLowerCase().startsWith(meta.title.toLocaleLowerCase()) ? "" : `${meta.title}. `;
+    const normalized = `${prefix}${description}`.replace(/\s+/gu, " ").trim().slice(0, WIKI_MAX_PROFILE_CHARS);
+    if (normalized.length === 0) continue;
     labels.add(meta.topic);
     profiles.push({ label: meta.topic, description: normalized });
   }
