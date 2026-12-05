@@ -241,7 +241,7 @@ export function dispatchLifecycleCorrect(
     lifecycleOwners,
     context.allowPrivateDelegation === true,
   );
-  const executionId = input.identity.executionId?.trim() ?? "";
+  const executionId = input.identity?.executionId?.trim() ?? "";
   if (!gate.ok) {
     return {
       status: "rejected",
