@@ -501,6 +501,11 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
     scratch.vars.LEARNING_GRAPH = learning.graphSection;
     scratch.vars.LEARNING_OUTCOMES = learning.outcomeSection;
     snapshot.learning = learning;
+    // Learning proposals are eligible in this step even though the question
+    // resolution fence created the snapshot with only its two verbs.
+    for (const op of ["change", "invalidate", "merge", "relate", "relevance", "outcome"] as const) {
+      snapshot.eligible.add(op);
+    }
     for (const id of learning.shownIds) {
       const revisions = snapshotRevisions(memDb, primaryUserId, [id]);
       const revision = revisions.get(id);
@@ -512,7 +517,6 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
     for (const message of learning.sourceMessages) {
       snapshot.sources.set(message.id, message.content.slice(0, 200));
     }
-
     // #1937: evidence is eligible durables created or revised by the current
     // run's settlement (run window plus receipt-returned ids below).
     const newRows = sleepData.getContradictionEvidence(primaryUserId, runStartedAt);
@@ -590,6 +594,14 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
       }
     } else {
       scratch.vars.CONTRADICTION_CANDIDATES = "No new durable knowledge — no new questions.";
+    }
+
+    // A learning row shown outside the contradiction-candidate list is still
+    // shown owner evidence; the ASK gate must see its displayed revision.
+    for (const id of learning.shownIds) {
+      if (scratch.newEvidenceRevisions.has(id)) continue;
+      const revision = snapshot.shown.get(id);
+      if (revision !== undefined) scratch.existingEvidenceRevisions.set(id, revision);
     }
 
     // #1965: QUESTION_CORRECT / QUESTION_CLOSE are the fenced ops; ASK stays

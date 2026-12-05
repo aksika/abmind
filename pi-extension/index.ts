@@ -61,7 +61,9 @@ interface SessionState {
   readonly conversationId: string;
   readonly generation: number;
   readonly purpose: SessionPurpose;
-  readonly origin: string;
+  /** Host default origin; scheduled turns temporarily use `cron`. */
+  readonly baseOrigin: string;
+  origin: string;
   readonly memory: boolean;
   readonly serveSleep: boolean;
   readonly personaTransform?: (text: string) => string;
@@ -165,6 +167,7 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       conversationId: host?.conversationId ?? sessionId,
       generation: host?.generation ?? 0,
       purpose: host?.purpose ?? "work",
+      baseOrigin: host?.origin ?? "main",
       origin: host?.origin ?? "main",
       memory: host?.memory ?? true,
       serveSleep: host?.serveSleep ?? true,
@@ -356,6 +359,9 @@ export function createAbmindPiExtension(options: AbmindPiOptions = {}): (pi: Ext
       const turn = hostTurn(state, ctx, event);
       state.turn += 1;
       state.turnKind = turn.kind;
+      // A schedule-sourced turn is main-origin only for recall; capture and
+      // owner mutations close, exactly as the dsh bundle's cron origin does.
+      state.origin = turn.kind === "scheduled" ? "cron" : state.baseOrigin;
       state.turnMemory = turn.memory ?? state.memory;
       state.owner = turn.owner?.trim() || state.principalId;
       state.userText = turn.captureText ?? turn.prompt;
