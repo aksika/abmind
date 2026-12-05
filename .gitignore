@@ -11,3 +11,8 @@ test-results/
 # Accidental artifacts: stray sqlite db from wrong-cwd sqlite3, scratch symlink
 backlog.db
 abmind-link
+
+# Python bytecode (hermes-plugin tests)
+__pycache__/
+*.pyc
+*.pyo
