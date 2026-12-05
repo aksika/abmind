@@ -14,7 +14,7 @@ import type Database from "better-sqlite3";
 import { initializeDatabase } from "./memory-db.js";
 import { ensureInitialized } from "./ensure-initialized.js";
 import { setPersonalState } from "./personal-schema.js";
-import { storeDurable, supersedeDurable } from "./personal-durable.js";
+import { closeDurable, storeDurable, supersedeDurable } from "./personal-durable.js";
 import { createEpisode } from "./personal-episodes.js";
 import { forgetPersonal } from "./personal-forget.js";
 import { MemoryManager, getMemoryDb } from "./memory-manager.js";
@@ -47,13 +47,29 @@ function insertMessage(content: string, session = "s1"): number {
   ).run(OWNER, session, content).lastInsertRowid);
 }
 
-function seedDurable(content: string, opts?: { original?: string; memoryType?: string; authority?: "user_statement" | "inference" }): { id: number; messageId: number } {
+function seedDurable(content: string, opts?: {
+  original?: string;
+  memoryType?: string;
+  authority?: "user_statement" | "inference";
+  emotionScore?: number;
+  emotionTags?: string[];
+  confidence?: number;
+  importanceFlags?: string[];
+  topic?: string;
+  keywords?: string[];
+}): { id: number; messageId: number } {
   const messageId = insertMessage(content);
   const d = storeDurable(db, {
     userId: OWNER, memoryType: opts?.memoryType ?? "fact", content,
     authority: opts?.authority ?? "user_statement", authorityBasis: "test",
     applicabilityScope: { scope: "general" }, provenance: {},
     contentOriginal: opts?.original,
+    emotionScore: opts?.emotionScore,
+    emotionTags: opts?.emotionTags,
+    confidence: opts?.confidence,
+    importanceFlags: opts?.importanceFlags,
+    topic: opts?.topic,
+    keywords: opts?.keywords,
     evidence: [{ kind: "user_message", ref: String(messageId), excerpt: content, classification: 1 }],
     actorId: "test",
   });
@@ -136,6 +152,55 @@ describe("mapped database stages", () => {
     expect(out.items.some((i) => i.excerpt.includes("harbor ferry"))).toBe(true);
     const hu = await runOwnedPipeline(pipelineReq({ anchorText: "valtokezelo", keywords: ["valtokezelo"] }));
     expect(hu.items.some((i) => i.excerpt.includes("valtokezelo"))).toBe(true);
+  });
+
+  it("finds a durable through a keyword its content does not contain", async () => {
+    seedDurable("ships software on Fridays", { keywords: ["typescript", "deployment"] });
+    build();
+    const out = await runOwnedPipeline(pipelineReq({
+      anchorText: "typescript",
+      keywords: ["typescript"],
+      profile: "recall_normal",
+    }));
+    expect(out.items.some((i) => i.excerpt.includes("ships software on Fridays"))).toBe(true);
+  });
+
+  it("shows importance with the other metadata in a durable recall line", async () => {
+    seedDurable("prefers window seats", {
+      memoryType: "preference",
+      emotionScore: 3,
+      emotionTags: ["peace"],
+      confidence: 4,
+      importanceFlags: ["preference", "core"],
+      topic: "travel",
+      keywords: ["window"],
+    });
+    build();
+    const out = await runOwnedPipeline(pipelineReq({
+      anchorText: "window seats",
+      keywords: ["window"],
+      profile: "recall_normal",
+    }));
+    const line = out.items.find((i) => i.excerpt.includes("prefers window seats"))?.excerpt;
+    expect(line).toContain("emotion +3 (peace)");
+    expect(line).toContain("confidence 4");
+    expect(line).toContain("importance preference, core");
+    expect(line).toContain("topic travel");
+  });
+
+  it("does not attach a closed competing claim as required evidence", async () => {
+    seedDurable("prefers tea");
+    const closed = seedDurable("prefers juice");
+    closeDurable(db, { userId: OWNER, memoryId: closed.id, actorId: "test" });
+    build();
+    const out = await runOwnedPipeline(pipelineReq({
+      anchorText: "prefers tea",
+      keywords: ["prefers", "tea"],
+      profile: "recall_full",
+      maxItems: 40,
+    }));
+    expect(out.items.some((i) => i.excerpt.includes("prefers tea"))).toBe(true);
+    expect(out.items.some((i) => i.excerpt.includes("prefers juice"))).toBe(false);
   });
 
   it("exercises signature and graph stages within profile budgets", async () => {

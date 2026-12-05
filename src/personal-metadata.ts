@@ -161,6 +161,7 @@ export interface DurableMetadataRow {
   readonly emotion_score?: number | null;
   readonly emotion_tags?: string | null;
   readonly confidence?: number | null;
+  readonly importance_flags?: string | null;
   readonly topic?: string | null;
 }
 
@@ -182,6 +183,8 @@ export function renderDurableMetadataPrefix(row: DurableMetadataRow): string {
   if (typeof row.confidence === "number" && Number.isFinite(row.confidence)) {
     parts.push(`confidence ${row.confidence}`);
   }
+  const importance = decodeStringList(row.importance_flags);
+  if (importance.length > 0) parts.push(`importance ${importance.join(", ")}`);
   const topic = row.topic?.trim();
   if (topic && topic !== "general") parts.push(`topic ${topic}`);
   return parts.length > 0 ? `${parts.join(" · ")} — ` : "";

@@ -46,7 +46,8 @@ export function buildWakeUp(db: Database.Database | null, userId: string, maxCha
       // this renderer runs); the legacy emotional-memory query is deleted.
       if (isPersonalReady(db)) {
         const candidates = db.prepare(
-          `SELECT id, content, memory_type, created_at, emotion_score, emotion_tags, confidence, topic
+          `SELECT id, content, memory_type, created_at, emotion_score, emotion_tags, confidence,
+                  importance_flags, topic
            FROM long_term_memories
            WHERE user_id = ? AND classification < 3 AND superseded_by_id IS NULL
              AND (valid_to IS NULL OR valid_to > date('now','localtime'))
@@ -54,7 +55,7 @@ export function buildWakeUp(db: Database.Database | null, userId: string, maxCha
         ).all(userId) as Array<{
           id: number; content: string; memory_type: string | null; created_at: number;
           emotion_score: number | null; emotion_tags: string | null;
-          confidence: number | null; topic: string | null;
+          confidence: number | null; importance_flags: string | null; topic: string | null;
         }>;
         const hit = candidates.find((c) => !isSuppressedByForget(db, userId, { durableId: c.id }));
         if (hit) {
@@ -65,6 +66,7 @@ export function buildWakeUp(db: Database.Database | null, userId: string, maxCha
             ...(hit.emotion_score !== null ? { emotion_score: hit.emotion_score } : {}),
             ...(hit.emotion_tags !== null ? { emotion_tags: hit.emotion_tags } : {}),
             ...(hit.confidence !== null ? { confidence: hit.confidence } : {}),
+            ...(hit.importance_flags !== null ? { importance_flags: hit.importance_flags } : {}),
             ...(hit.topic !== null ? { topic: hit.topic } : {}),
           })}`;
         }

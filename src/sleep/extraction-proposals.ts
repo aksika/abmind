@@ -90,6 +90,7 @@ For every offered message id [src=N], answer with at least one of:
 - PROPOSE_STORE srcmsg=N type=<fact|decision|preference|event|lesson|goal> text="<one durable fact in English>" [emotion=<-5..5>] [tags="<tag1,tag2>"] [context="<why it was emotional>"] [confidence=<1..5>] [topic="<lower-case topic>"] [keywords="<keyword1,keyword2>"] [importance="<core,decision,...>"] [entities="<Name1;Name2>"] [relations="<Name1|knows|Name2;Name1|works-at|Name3>"]
   (repeat for each distinct durable fact; 1-3 per message is normal)
   Conversation sources require emotion for every store. Tags are emotion vocabulary words, at most 5.
+  Keywords are retrieval terms: include the owner's words and up to three synonyms, translations or alternate spellings a future search may use (at most 12, each at most 64 characters).
   Goal may be proposed only from an owner message, never from work sources or agent text.
   Entities/relations are optional: name only people/places/orgs stated in the fact, at most 8 each.
   Relation labels come from a fixed vocabulary (related, knows, works-at, lives-in, located-in, member-of, part-of, uses, likes, prefers, friend-of, family-of); unknown labels become related.

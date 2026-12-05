@@ -257,6 +257,20 @@ describe("read-path cutover (hooks, daemon recall, wake-up, heuristics)", () => 
     expect(wake).not.toContain("heartbreak");
   });
 
+  it("shows importance with the other metadata in the flashback line", () => {
+    const u = message("prefers window seats");
+    readyStore().storePersonalDurable({
+      userId: OWNER, memoryType: "preference", content: "prefers window seats", authority: "user_statement",
+      authorityBasis: "verbatim quote", applicabilityScope: { scope: "general" },
+      provenance: {}, evidence: [{ kind: "user_message", ref: `messages:${u}`, excerpt: "prefers window seats", classification: 1 }],
+      emotionScore: 3, emotionTags: ["peace"], confidence: 4, importanceFlags: ["preference"], topic: "travel",
+      actorId: "cutover-test",
+    });
+    const wake = buildWakeUp(db, OWNER);
+    expect(wake).toContain("importance preference");
+    expect(wake).toContain("topic travel");
+  });
+
   it("hides a forgotten durable row from the flashback", () => {
     const u = message("my secret hobby is lockpicking");
     const store = readyStore();

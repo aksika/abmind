@@ -18,7 +18,7 @@ synonym generator. A missing result from one broad search is inconclusive,
 never proof that a memory was never stored.
 
 Returned lines are plain text with an optional metadata prefix:
-`type · month · emotion +3 (pride, joy) · confidence 4 · topic coding — text`.
+`type · month · emotion +3 (pride, joy) · confidence 4 · importance core, milestone · topic coding — text`.
 Never echo the prefix format itself to the owner.
 
 ## Store
@@ -28,7 +28,9 @@ Call `memory_store` with:
 - `memoryType`;
 - `emotionScore` (required, integer -5..+5; 0 is neutral);
 - optional `emotionTags`, `emotionContext`, `confidence` (1-5, default 3),
-  `topic`, `keywords`, and `importance`;
+  `topic`, `keywords`, and `importance`; keywords are retrieval terms, so
+  include the owner's words and up to three synonyms, translations or alternate
+  spellings a future search may use;
 - `classification` (0-3); class 3 also needs `sealedLabel` and the exact value
   in `original`.
 

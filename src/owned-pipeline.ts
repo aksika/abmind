@@ -23,7 +23,7 @@ import { acquireEmbedPermit } from "./owned-embedding-gate.js";
 import { searchOwnedSummaries } from "./owned-summaries.js";
 import { rawEvidenceSafe } from "./personal-recall.js";
 import { isSuppressedByForget } from "./personal-forget.js";
-import { renderDurableMetadataPrefix } from "./personal-metadata.js";
+import { decodeStringList, renderDurableMetadataPrefix } from "./personal-metadata.js";
 import { ownedRefKey } from "./owned-recall-contract.js";
 import { normalizeGraphEntity } from "./recall-projection-build.js";
 import type { OwnedRecallProfile, OwnedRecallRef, OwnedFilters } from "./owned-recall-contract.js";
@@ -119,6 +119,7 @@ interface StageCandidate {
   owner: string;
   version?: string;
   safeText: string;
+  keywords?: string;
   authority: string;
   scope: string;
   sourceMessageIds: number[];
@@ -217,11 +218,11 @@ function docFilterSql(req: OwnedPipelineRequest): { join: string; where: string;
   };
 }
 
-const DOC_COLS = "d.id, d.layer, d.record_id, d.source_version, d.safe_text, d.original_text, d.authority, d.scope, d.classification, d.source_refs, d.signature";
+const DOC_COLS = "d.id, d.layer, d.record_id, d.source_version, d.safe_text, d.original_text, d.keywords, d.authority, d.scope, d.classification, d.source_refs, d.signature";
 
 type DocRow = {
   id: number; layer: "durable" | "episode"; record_id: number; source_version: string;
-  safe_text: string; original_text: string; authority: string; scope: string;
+  safe_text: string; original_text: string; keywords: string; authority: string; scope: string;
   classification: number; source_refs: string; signature: Buffer | null;
 };
 
@@ -236,6 +237,7 @@ function rowToCandidate(row: DocRow, owner: string, excerpt: string, provenance:
     owner,
     version: row.source_version,
     safeText: row.safe_text,
+    keywords: row.keywords,
     authority: row.authority,
     scope: row.scope,
     sourceMessageIds: messageIdsOf(row.source_refs),
@@ -643,7 +645,10 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
     omissionReasons.push(`fused-ceiling: kept ${budgets.fusedCeiling} of ${candidates.size} candidates`);
   }
   for (const c of fused) {
-    c.anchorCoverage = coverageOf(`${c.safeText}\n${c.originalText ?? ""}`, anchorTerms);
+    // #1980: projection keywords are retrieval terms, so a keyword-only match
+    // counts as anchor support instead of being gated out after trigram lookup.
+    const keywords = decodeStringList(c.keywords).join(" ");
+    c.anchorCoverage = coverageOf(`${c.safeText}\n${c.originalText ?? ""}\n${keywords}`, anchorTerms);
     let relevance = 0;
     if (c.ranks.porter !== undefined) relevance += rrfTerm(c.ranks.porter);
     if (c.ranks.trigramEn !== undefined) relevance += rrfTerm(c.ranks.trigramEn);
@@ -734,6 +739,7 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
       const exceptions = req.db.prepare(
         `SELECT id, revision, content, content_original, authority, applicability_scope, evidence FROM long_term_memories
          WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND id != ?
+         AND (valid_to IS NULL OR valid_to > date('now','localtime'))
          AND json_valid(provenance) AND json_extract(provenance, '$.scopedExceptionOf') = ? LIMIT 4`,
       ).all(req.owner, recordId, recordId) as Array<{
         id: number; revision: number; content: string; content_original: string | null;
@@ -761,6 +767,7 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
         const rivals = req.db.prepare(
           `SELECT id, revision, content, content_original, authority, applicability_scope, evidence FROM long_term_memories
            WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND id != ?
+           AND (valid_to IS NULL OR valid_to > date('now','localtime'))
            AND applicability_scope = ? AND authority IN ('user_statement', 'confirmed_decision') LIMIT 4`,
         ).all(req.owner, recordId, scopeRow.applicability_scope) as Array<{
           id: number; revision: number; content: string; content_original: string | null;
@@ -1089,7 +1096,7 @@ async function enrichSelected(
     content: string; authority: string; scope: string; classification: number; revision: number;
     validFrom: string | null; validTo: string | null; evidence: string; createdAt: number;
     memoryType: string | null; emotionScore: number | null; emotionTags: string | null;
-    confidence: number | null; topic: string | null;
+    confidence: number | null; importanceFlags: string | null; topic: string | null;
   }>();
   const episodeByDoc = new Map<number, { topic: string; evidenceExcerpts: string; classification: number }>();
   try {
@@ -1098,14 +1105,15 @@ async function enrichSelected(
       const rows = req.db.prepare(
         `SELECT d.id AS docId, ltm.content, ltm.authority, ltm.applicability_scope AS scope, ltm.classification,
                 ltm.revision, ltm.valid_from AS validFrom, ltm.valid_to AS validTo, ltm.evidence, ltm.created_at AS createdAt,
-                ltm.memory_type, ltm.emotion_score, ltm.emotion_tags, ltm.confidence, ltm.topic
+                ltm.memory_type, ltm.emotion_score, ltm.emotion_tags, ltm.confidence,
+                ltm.importance_flags, ltm.topic
          FROM recall_documents d JOIN long_term_memories ltm ON ltm.id = d.record_id AND ltm.user_id = d.owner
          WHERE d.id IN (${ph}) AND d.layer = 'durable'`,
       ).all(...docIds) as Array<{
         docId: number; content: string; authority: string; scope: string; classification: number;
         revision: number; validFrom: string | null; validTo: string | null; evidence: string; createdAt: number;
         memory_type: string | null; emotion_score: number | null; emotion_tags: string | null;
-        confidence: number | null; topic: string | null;
+        confidence: number | null; importance_flags: string | null; topic: string | null;
       }>;
       for (const r of rows) {
         durableByDoc.set(r.docId, {
@@ -1122,6 +1130,7 @@ async function enrichSelected(
           emotionScore: r.emotion_score,
           emotionTags: r.emotion_tags,
           confidence: r.confidence,
+          importanceFlags: r.importance_flags,
           topic: r.topic,
         });
       }
@@ -1278,6 +1287,7 @@ async function enrichSelected(
         emotion_score: src.emotionScore,
         emotion_tags: src.emotionTags,
         confidence: src.confidence,
+        importance_flags: src.importanceFlags,
         topic: src.topic,
       });
       if (prefix) excerpt = `${prefix}${excerpt}`;

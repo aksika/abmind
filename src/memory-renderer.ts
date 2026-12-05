@@ -39,6 +39,8 @@ export function renderMemory(input: RenderMemoryInput): string {
   if (typeof input.confidence === "number" && Number.isFinite(input.confidence)) {
     parts.push(`confidence ${input.confidence}`);
   }
+  const importance = decodeStringList(input.importance_flags);
+  if (importance.length > 0) parts.push(`importance ${importance.join(", ")}`);
   if (input.topic && input.topic !== "general") parts.push(`topic ${input.topic}`);
   return `${parts.join(" · ")} — ${input.content_en}`;
 }

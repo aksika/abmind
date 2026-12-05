@@ -386,6 +386,12 @@ describe("#1967 per-purpose extraction input", () => {
     expect(prompt).toContain("[src=12] [user] [purpose=work]");
   });
 
+  it("asks extraction for retrieval keywords including synonyms and translations", () => {
+    const prompt = renderExtractionPrompt("summary", [offered(13, "I use TypeScript at work")], false);
+    expect(prompt).toContain("synonyms");
+    expect(prompt).toContain("translations");
+  });
+
   it("stores only decisions and lessons from a work source and still settles it", async () => {
     const db = readyDbWithMessages([
       { id: 21, content: "We chose a queue-backed timer; I love this team.", ts: 100 },

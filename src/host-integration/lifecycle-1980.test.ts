@@ -96,6 +96,39 @@ describe("#1980 lifecycle corrections and reactions", () => {
     expect(JSON.parse(row.evidence)[0]).toMatchObject({ kind: "user_message", ref: expect.stringMatching(/^messages:/) });
   });
 
+  it("applies a scope correction as an exception and carries the metadata forward", async () => {
+    const { id, ref } = await store("User prefers tea");
+    lifecycle.correct({ identity: identity(), ref, action: "scope", scope: { scope: "work" } });
+    const completed = lifecycle.completeTurn({
+      identity: identity(),
+      turn: { kind: "user" },
+      user: { content: "At work I only drink tea" },
+      assistant: { content: "Noted" },
+    });
+    expect(completed.status).toBe("recorded");
+
+    const db = getMemoryDb(mm)!;
+    const rows = db.prepare(
+      `SELECT id, content, applicability_scope, created_by, topic, keywords, confidence
+       FROM long_term_memories ORDER BY id`,
+    ).all() as Array<{
+      id: number; content: string; applicability_scope: string; created_by: string;
+      topic: string; keywords: string; confidence: number;
+    }>;
+    expect(rows).toHaveLength(2);
+    const original = rows.find((row) => row.id === id)!;
+    const exception = rows.find((row) => row.id !== id)!;
+    expect(original.applicability_scope).toBe('{"scope":"general"}');
+    expect(exception).toMatchObject({
+      content: "User prefers tea",
+      applicability_scope: '{"scope":"work"}',
+      created_by: "tool:memory_correct",
+      topic: "coding",
+      confidence: 4,
+    });
+    expect(JSON.parse(exception.keywords)).toEqual(["typescript", "strict"]);
+  });
+
   it("discards a correction on a scheduled turn with a diagnostic", async () => {
     const { id, ref } = await store("User prefers tabs");
     lifecycle.correct({ identity: identity(), ref, action: "correct", text: "User prefers spaces" });

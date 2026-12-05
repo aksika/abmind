@@ -13,7 +13,9 @@ Rules:
 - tags are emotion vocabulary words, at most 5.
 - confidence is certainty 1-5 (default 3); it is not authority.
 - topic is a short lower-case claim topic; use "general" when none fits.
-- keywords are retrieval terms a future search would use; at most 12.
+- keywords are retrieval terms a future search would use; include the owner's
+  words and up to three synonyms, translations or alternate spellings. At most
+  12, each at most 64 characters.
 - importance flags: core, core_belief, origin, pivot, technical, correction, preference, milestone, decision.
 - Output nothing for a memory you cannot score.
 

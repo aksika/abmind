@@ -613,6 +613,7 @@ export function durableDisplayPrefix(row: {
   emotion_score?: number | null;
   emotion_tags?: string | null;
   confidence?: number | null;
+  importance_flags?: string | null;
   topic?: string | null;
 }): string {
   return renderDurableMetadataPrefix(row);
