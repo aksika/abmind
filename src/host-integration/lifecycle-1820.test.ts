@@ -12,6 +12,8 @@ import { HostMemoryLifecycle } from "./lifecycle.js";
 import { HostSessionStateStore } from "./session-state.js";
 import type { ExecutionIdentity } from "./types.js";
 import { buildRecallProjection } from "../recall-projection-build.js";
+import { dispatchPrivateRecall } from "../abmind-memory-dispatch.js";
+import { OWNED_RECALL_CONTRACT } from "../owned-recall-contract.js";
 
 const PRINCIPAL = "user-1820";
 const WRITER = "writer-1820";
@@ -117,6 +119,45 @@ describe("#1820 delivery and citation lifecycle", () => {
     });
     row = db.prepare("SELECT cited_count FROM long_term_memories WHERE id = ?").get(id) as typeof row;
     expect(row.cited_count).toBe(1);
+  });
+
+  it("counts an explicit recall once per execution through the shared dispatch", async () => {
+    const { id } = await store("User prefers the harbor ferry");
+    const db = getMemoryDb(mm)!;
+    expect(buildRecallProjection(db, PRINCIPAL, { verifiedBackup: true }).ok).toBe(true);
+    const request = {
+      contract: OWNED_RECALL_CONTRACT,
+      profile: "recall_fast" as const,
+      intent: "explicit" as const,
+      identity: {
+        principal: PRINCIPAL,
+        host: "test",
+        conversation: CONVERSATION,
+        execution: "explicit-exec",
+      },
+      rawTurn: "harbor ferry",
+      capacity: { maxItems: 5 },
+    };
+    await dispatchPrivateRecall(mm, request, { principalId: PRINCIPAL }, state);
+    let row = db.prepare("SELECT recall_count, recall_timestamps FROM long_term_memories WHERE id = ?")
+      .get(id) as { recall_count: number; recall_timestamps: string };
+    expect(row.recall_count).toBe(1);
+    expect(JSON.parse(row.recall_timestamps)).toHaveLength(1);
+
+    // Repeating the same execution does not count the same durable again.
+    await dispatchPrivateRecall(mm, request, { principalId: PRINCIPAL }, state);
+    row = db.prepare("SELECT recall_count, recall_timestamps FROM long_term_memories WHERE id = ?")
+      .get(id) as typeof row;
+    expect(row.recall_count).toBe(1);
+    expect(JSON.parse(row.recall_timestamps)).toHaveLength(1);
+
+    await dispatchPrivateRecall(mm, {
+      ...request,
+      identity: { ...request.identity, execution: "explicit-exec-2" },
+    }, { principalId: PRINCIPAL }, state);
+    row = db.prepare("SELECT recall_count, recall_timestamps FROM long_term_memories WHERE id = ?")
+      .get(id) as typeof row;
+    expect(row.recall_count).toBe(2);
   });
 
   it("counts reactions once per execution and moves citation/rejection counters", async () => {

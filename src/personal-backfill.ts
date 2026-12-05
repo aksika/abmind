@@ -201,6 +201,7 @@ function parseTimestampList(value: unknown): number[] | null {
   }
   if (!Array.isArray(parsed)) return null;
   const out = parsed.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  out.sort((left, right) => left - right);
   return out.length === 0 ? null : out.slice(-20);
 }
 

@@ -195,6 +195,22 @@ export function isSuppressedByForget(
   }) || pending(db, owner);
 }
 
+/** Batch form of the durable-id check: one marker read for a whole page. */
+export function durableForgetSuppression(
+  db: Database.Database,
+  owner: string,
+): { readonly all: boolean; readonly ids: ReadonlySet<number> } {
+  if (pending(db, owner)) return { all: true, ids: new Set<number>() };
+  const ids = new Set<number>();
+  for (const marker of markers(db, owner)) {
+    if (marker.record_kind === "durable") ids.add(marker.record_id);
+    for (const link of links(marker.lineage)) {
+      if (link.kind === "durable") ids.add(link.id);
+    }
+  }
+  return { all: false, ids };
+}
+
 function removeDurable(db: Database.Database, owner: string, id: number): void {
   db.prepare("DELETE FROM long_term_revisions WHERE memory_id = ? AND user_id = ?").run(id, owner);
   db.prepare("DELETE FROM long_term_memories WHERE id = ? AND user_id = ?").run(id, owner);

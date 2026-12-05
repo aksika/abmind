@@ -13,6 +13,7 @@ import { emptySnapshot, applyProposals } from "./proposals.js";
 import type { ProposalSnapshot } from "./proposals.js";
 import { buildRecallProjection } from "../recall-projection-build.js";
 import { runOwnedPipeline } from "../owned-pipeline.js";
+import { localDate } from "../local-time.js";
 
 const OWNER = "master";
 const USER_CHANGE = 101;
@@ -233,6 +234,55 @@ describe("#1820 learning proposals", () => {
       memoryDir: null, embeddingProvider: null,
     });
     expect(recalled.items.some((item) => item.excerpt.includes("The tabs lesson worked"))).toBe(true);
+    db.close();
+  });
+
+  it("records one outcome when the same evidence is replayed after a restart", async () => {
+    const db = baseDb();
+    const snapshot = makeSnapshot([10]);
+    const line = `OUTCOME memory=10 result=success evidence=msg=${USER_OUTCOME} text="The tabs lesson worked"`;
+    const first = await apply(db, snapshot, line);
+    expect(first.receipts[0]).toMatchObject({ disposition: "accepted" });
+    const replay = await apply(db, snapshot, line);
+    expect(replay.receipts[0]).toMatchObject({ disposition: "accepted" });
+    const lesson = db.prepare("SELECT confidence FROM long_term_memories WHERE id = 10").get() as { confidence: number };
+    expect(lesson.confidence).toBe(4);
+    const events = db.prepare("SELECT COUNT(*) AS c FROM long_term_memories WHERE memory_type = 'event'").get() as { c: number };
+    expect(events.c).toBe(1);
+    db.close();
+  });
+
+  it("records a later contrary outcome from new owner evidence", async () => {
+    const db = baseDb();
+    seedMessage(db, 104, "user", "The tabs lesson failed the second time");
+    const success = makeSnapshot([10]);
+    await apply(db, success,
+      `OUTCOME memory=10 result=success evidence=msg=${USER_OUTCOME} text="The tabs lesson worked"`);
+    const contrary = makeSnapshot([10]);
+    contrary.sources.set(104, "The tabs lesson failed the second time");
+    const result = await apply(db, contrary,
+      "OUTCOME memory=10 result=failure evidence=msg=104 text=\"The tabs lesson failed later\"");
+    expect(result.receipts[0]).toMatchObject({ disposition: "accepted" });
+    const lesson = db.prepare("SELECT confidence FROM long_term_memories WHERE id = 10").get() as { confidence: number };
+    expect(lesson.confidence).toBe(3);
+    const events = db.prepare("SELECT COUNT(*) AS c FROM long_term_memories WHERE memory_type = 'event'").get() as { c: number };
+    expect(events.c).toBe(2);
+    db.close();
+  });
+
+  it("falls back to the evidence date when the replacement start is unknown", async () => {
+    const db = baseDb();
+    const evidenceTs = new Date(2024, 5, 1, 23, 30).getTime();
+    db.prepare("UPDATE messages SET timestamp = ? WHERE id = ?").run(evidenceTs, USER_CHANGE);
+    db.prepare("UPDATE long_term_memories SET valid_from = NULL WHERE id = 40").run();
+    const snapshot = makeSnapshot([30, 40]);
+    const result = await apply(db, snapshot, `CHANGE old=30 new=40 evidence=msg=${USER_CHANGE}`);
+    expect(result.receipts[0]).toMatchObject({ disposition: "accepted" });
+    const old = db.prepare("SELECT valid_to, superseded_by_id FROM long_term_memories WHERE id = 30").get() as {
+      valid_to: string; superseded_by_id: number;
+    };
+    expect(old.valid_to).toBe(localDate(new Date(evidenceTs)));
+    expect(old.superseded_by_id).toBe(40);
     db.close();
   });
 

@@ -59,8 +59,7 @@ export function buildWakeUp(db: Database.Database | null, userId: string, maxCha
         });
         const weighted = pickEmotionalFlashback(eligible);
         const hit = weighted
-          ?? eligible[Math.floor(Math.random() * Math.max(1, Math.min(3, eligible.length)))]
-          ?? null;
+          ?? (eligible.length > 0 ? eligible[Math.floor(Math.random() * eligible.length)] ?? null : null);
         if (hit) {
           flashbackSection = `[Flashback] ${renderMemory({
             content_en: hit.content,

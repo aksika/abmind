@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteSync } from "./atomic-write.js";
 import { buildArc } from "./emotion-arc.js";
+import { durableForgetSuppression } from "./personal-forget.js";
 import { decodeStringList, parseEmotionScore } from "./personal-metadata.js";
 
 const DAY_MS = 86_400_000;
@@ -31,20 +32,34 @@ function tagsOf(row: { emotion_tags: string | null }): string[] {
   return decodeStringList(row.emotion_tags).map((tag) => tag.trim().toLowerCase()).filter(Boolean);
 }
 
+function forgetSuppression(
+  db: Database.Database,
+  owner: string,
+): { readonly all: boolean; readonly ids: ReadonlySet<number> } {
+  try {
+    return durableForgetSuppression(db, owner);
+  } catch {
+    return { all: true, ids: new Set<number>() };
+  }
+}
+
 /** One topic's direction over its latest 20 tagged, eligible durables. */
 export function durableTrend(db: Database.Database, owner: string, topic: string | null, limit = 20): string | null {
   const normalized = topic?.trim().toLowerCase();
   if (!normalized) return null;
   try {
     const rows = db.prepare(
-      `SELECT emotion_tags, created_at FROM (
-         SELECT emotion_tags, created_at FROM long_term_memories
+      `SELECT id, emotion_tags, created_at FROM (
+         SELECT id, emotion_tags, created_at FROM long_term_memories
          WHERE ${eligibleSql()} AND topic = ? AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
          ORDER BY created_at DESC, id DESC LIMIT ?
        ) ORDER BY created_at ASC`,
-    ).all(owner, normalized, Math.max(1, Math.min(limit, 20))) as Array<{ emotion_tags: string; created_at: number }>;
-    if (rows.length < 2) return null;
-    return buildArc(rows).direction;
+    ).all(owner, normalized, Math.max(1, Math.min(limit, 20))) as Array<{ id: number; emotion_tags: string; created_at: number }>;
+    const forgotten = forgetSuppression(db, owner);
+    if (forgotten.all) return null;
+    const visible = rows.filter((row) => !forgotten.ids.has(row.id));
+    if (visible.length < 2) return null;
+    return buildArc(visible).direction;
   } catch {
     return null;
   }
@@ -65,16 +80,19 @@ export function loadSessionTone(
   if (!Number.isFinite(fromTs) || !Number.isFinite(toTs) || toTs < fromTs) return null;
   try {
     const rows = db.prepare(
-      `SELECT emotion_tags, emotion_context FROM long_term_memories
+      `SELECT id, emotion_tags, emotion_context FROM long_term_memories
        WHERE ${eligibleSql()}
          AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?))
          AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
        ORDER BY COALESCE(last_recalled_at, created_at) DESC LIMIT 20`,
-    ).all(owner, fromTs, toTs, fromTs, toTs) as Array<{ emotion_tags: string; emotion_context: string | null }>;
-    if (rows.length === 0) return null;
+    ).all(owner, fromTs, toTs, fromTs, toTs) as Array<{ id: number; emotion_tags: string; emotion_context: string | null }>;
+    const forgotten = forgetSuppression(db, owner);
+    if (forgotten.all) return null;
+    const visible = rows.filter((row) => !forgotten.ids.has(row.id));
+    if (visible.length === 0) return null;
     const counts = new Map<string, number>();
     const contexts: string[] = [];
-    for (const row of rows) {
+    for (const row of visible) {
       for (const tag of tagsOf(row)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
       const context = row.emotion_context?.trim();
       if (context && context.length > 0 && !contexts.includes(context) && contexts.length < 2) contexts.push(context);
@@ -97,16 +115,26 @@ export function loadActiveTrends(
   if (!Number.isFinite(fromTs) || !Number.isFinite(toTs) || toTs < fromTs) return [];
   try {
     const rows = db.prepare(
-      `SELECT topic, COUNT(*) AS c FROM long_term_memories
+      `SELECT id, topic FROM long_term_memories
        WHERE ${eligibleSql()}
          AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?))
          AND topic IS NOT NULL AND trim(topic) != '' AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
-       GROUP BY topic ORDER BY c DESC, topic ASC LIMIT ?`,
-    ).all(owner, fromTs, toTs, fromTs, toTs, Math.max(1, Math.min(limit, 10))) as Array<{ topic: string; c: number }>;
-    const out: Array<{ topic: string; direction: string }> = [];
+       ORDER BY COALESCE(last_recalled_at, created_at) DESC LIMIT 500`,
+    ).all(owner, fromTs, toTs, fromTs, toTs) as Array<{ id: number; topic: string }>;
+    const forgotten = forgetSuppression(db, owner);
+    if (forgotten.all) return [];
+    const counts = new Map<string, number>();
     for (const row of rows) {
-      const direction = durableTrend(db, owner, row.topic);
-      if (direction) out.push({ topic: row.topic, direction });
+      if (forgotten.ids.has(row.id)) continue;
+      counts.set(row.topic, (counts.get(row.topic) ?? 0) + 1);
+    }
+    const active = [...counts.entries()]
+      .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+      .slice(0, Math.max(1, Math.min(limit, 10)));
+    const out: Array<{ topic: string; direction: string }> = [];
+    for (const [topic] of active) {
+      const direction = durableTrend(db, owner, topic);
+      if (direction) out.push({ topic, direction });
     }
     return out;
   } catch {
@@ -186,6 +214,9 @@ export function buildEmotionalProfileSection(db: Database.Database, owner: strin
   } catch {
     return { lines: [], topics: 0, tags: 0 };
   }
+  const forgotten = forgetSuppression(db, owner);
+  if (forgotten.all) return { lines: [], topics: 0, tags: 0 };
+  rows = rows.filter((row) => !forgotten.ids.has(row.id));
   if (rows.length === 0) return { lines: [], topics: 0, tags: 0 };
   const tagCounts = new Map<string, number>();
   const topics = new Map<string, number>();

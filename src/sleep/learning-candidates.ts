@@ -99,7 +99,7 @@ function loadDurables(db: Database.Database, owner: string, limit: number): Cand
     return db.prepare(
       `SELECT id, revision, content, memory_type, authority, topic, keywords, confidence, created_at, provenance
        FROM long_term_memories WHERE user_id = ? AND ${ELIGIBLE}
-       ORDER BY created_at ASC, id ASC LIMIT ?`,
+       ORDER BY created_at DESC, id DESC LIMIT ?`,
     ).all(owner, limit) as CandidateDurable[];
   } catch {
     return [];
@@ -198,7 +198,7 @@ export function loadLearningCandidates(
   try {
     const rows = db.prepare(
       `SELECT * FROM long_term_memories WHERE user_id = ? AND ${ELIGIBLE}
-       ORDER BY memory_type ASC, created_at ASC, id ASC LIMIT 300`,
+       ORDER BY memory_type ASC, created_at DESC, id DESC LIMIT 300`,
     ).all(owner) as DurableRow[];
     const eligible = rows.filter((row) => !suppressed(db, owner, row.id));
     const paired = new Set<number>();

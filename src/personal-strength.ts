@@ -10,6 +10,7 @@
 
 import type Database from "better-sqlite3";
 import { getAbmindEnv } from "./env-schema.js";
+import { durableForgetSuppression } from "./personal-forget.js";
 import { decodeStringList, parseEmotionScore } from "./personal-metadata.js";
 
 const DAY_MS = 86_400_000;
@@ -159,7 +160,15 @@ export function listForgetCandidates(db: Database.Database, owner: string, limit
     return [];
   }
   const out: ForgetCandidate[] = [];
+  let forgotten: { readonly all: boolean; readonly ids: ReadonlySet<number> };
+  try {
+    forgotten = durableForgetSuppression(db, owner);
+  } catch {
+    return [];
+  }
+  if (forgotten.all) return [];
   for (const row of rows) {
+    if (forgotten.ids.has(row.id)) continue;
     const strength = durableStrength(row, now);
     if (!strength.fadeEligible) continue;
     out.push({

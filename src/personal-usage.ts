@@ -160,7 +160,9 @@ export function applyCompletionUsage(
     for (const id of citedIds) {
       const row = byId.get(id);
       if (!row) continue;
-      if (!state.claimUsage(exec, identity.executionId, `cite:${id}:${row.revision}`)) continue;
+      // One citation per durable per execution, independent of a revision
+      // change that happened between delivery and completion.
+      if (!state.claimUsage(exec, identity.executionId, `cite:${id}`)) continue;
       const result = recordDurableCitation(db, {
         userId: identity.principalId,
         memoryId: id,

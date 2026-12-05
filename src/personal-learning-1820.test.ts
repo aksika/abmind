@@ -10,7 +10,7 @@ import Database from "better-sqlite3";
 import { initializeDatabase } from "./memory-db.js";
 import { ensureInitialized, SCHEMA_VERSION } from "./ensure-initialized.js";
 import { setPersonalState } from "./personal-schema.js";
-import { storeDurable, fillDurableUsage } from "./personal-durable.js";
+import { storeDurable, fillDurableUsage, fillDurableMetadata } from "./personal-durable.js";
 import { buildRecallProjection, getProjectionState } from "./recall-projection-build.js";
 import { runOwnedPipeline } from "./owned-pipeline.js";
 import type { OwnedPipelineRequest } from "./owned-pipeline.js";
@@ -100,6 +100,9 @@ describe("strength and forget candidates", () => {
     expect(durableStrength({ memory_type: "observation", confidence: 3, created_at: old, importance_flags: '["core"]' }, now).fadeEligible).toBe(false);
     expect(durableStrength({ memory_type: "observation", confidence: 3, created_at: old, emotion_score: 4, importance_flags: '["pivot"]' }, now).protected).toBe(true);
     expect(durableStrength({ memory_type: "preference", confidence: 3, created_at: old }, now).fadeEligible).toBe(false);
+    const boundary = now - 80 * 86_400_000;
+    expect(durableStrength({ memory_type: "observation", confidence: 3, created_at: boundary }, now).fadeEligible).toBe(false);
+    expect(durableStrength({ memory_type: "observation", confidence: 3, created_at: boundary - 1 }, now).fadeEligible).toBe(true);
   });
 
   it("omits a faded observation from fast recall but keeps it in normal recall", async () => {
@@ -161,6 +164,21 @@ describe("topic indexing and ranking", () => {
     expect(found.items.some((item) => item.ref.kind === "db" && item.ref.recordId === id)).toBe(true);
   });
 
+  it("reindexes a topic filled by scoring without changing the revision", async () => {
+    const id = seed("ships software on Fridays", { keywords: ["release"] });
+    build();
+    fillDurableMetadata(db, {
+      userId: OWNER,
+      memoryId: id,
+      metadata: { topic: "scored-topic" },
+    });
+    const found = await runOwnedPipeline(req({ anchorText: "scored-topic", keywords: ["scored-topic"] }));
+    const hit = found.items.find((item) => item.ref.kind === "db" && item.ref.recordId === id);
+    expect(hit).toBeDefined();
+    const row = db.prepare("SELECT revision FROM long_term_memories WHERE id = ?").get(id) as { revision: number };
+    expect(row.revision).toBe(1);
+  });
+
   it("ranks comparable lexical matches by citation quality", async () => {
     const quiet = seed("harbor ferry schedule", { topic: "travel" });
     const cited = seed("harbor ferry schedule copy", { topic: "travel" });
@@ -175,6 +193,28 @@ describe("topic indexing and ranking", () => {
 });
 
 describe("learning candidates", () => {
+  it("surfaces a new explicit-change claim among more than 500 older durables", () => {
+    const insert = db.prepare(
+      `INSERT INTO long_term_memories
+         (user_id, memory_type, content, authority, applicability_scope, valid_from, revision,
+          provenance, evidence, classification, encrypted, topic, created_at, updated_at)
+       VALUES (?, 'fact', ?, 'user_statement', '{"scope":"general"}', '2020-01-01', 1,
+               '{}', '[]', 1, 0, 'work', ?, ?)`,
+    );
+    for (let index = 0; index < 520; index++) {
+      insert.run(OWNER, `Old work claim ${index}`, 1000 + index, 1000 + index);
+    }
+    const id = seed("The user no longer works at Acme and now works at Beta", { topic: "work" });
+    const candidates = loadLearningCandidates(
+      db,
+      new SleepDataAccess(db, OWNER),
+      OWNER,
+      Date.now() - 1000,
+      0,
+    );
+    expect(candidates.changeSection).toContain(`new=${id}`);
+  });
+
   it("offers an unrecent goal when a new owner message matches its topic", () => {
     const id = seed("Ship the harbor release", { memoryType: "goal", topic: "release" });
     db.prepare(
@@ -193,7 +233,7 @@ describe("backfill", () => {
     legacy.exec("CREATE TABLE extracted_memories (id INTEGER PRIMARY KEY, content_en TEXT, recall_count INTEGER, last_recalled_at INTEGER, recall_timestamps TEXT, cited_count INTEGER, rejected_count INTEGER, relevance_score INTEGER)");
     legacy.prepare(
       "INSERT INTO extracted_memories (id, content_en, recall_count, last_recalled_at, recall_timestamps, cited_count, rejected_count, relevance_score) VALUES (1, 'legacy usage carrier', 0, 1234, ?, 0, 2, 99)",
-    ).run(JSON.stringify(Array.from({ length: 25 }, (_, i) => i + 1)));
+    ).run(JSON.stringify(Array.from({ length: 25 }, (_, i) => 25 - i)));
     db.prepare("UPDATE long_term_memories SET provenance = ? WHERE id = ?").run(JSON.stringify({ legacyId: 1 }), id);
 
     const inspect = inspectLegacyBackfill(db, legacy);

@@ -8,6 +8,8 @@ import { runCliRaw } from "../src/cli-runner-raw.js";
 import { loadMemoryConfig } from "../src/memory-config.js";
 import { initializeDatabase } from "../src/memory-db.js";
 import { localDate } from "../src/local-time.js";
+import { abmindHome } from "../src/mem-paths.js";
+import { resolveOwnerSnapshot } from "../src/user-utils.js";
 import { listForgetCandidates } from "../src/personal-strength.js";
 
 await runCliRaw(import.meta.url, {
@@ -34,7 +36,13 @@ through the durable usage fields (#1820).`,
       const ownerRow = db.prepare(
         "SELECT user_id FROM long_term_memories GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 1",
       ).get() as { user_id: string } | undefined;
-      const forgetCandidates = ownerRow ? listForgetCandidates(db, ownerRow.user_id, 100).length : 0;
+      let forgetOwner = ownerRow?.user_id;
+      try {
+        forgetOwner = resolveOwnerSnapshot(abmindHome());
+      } catch {
+        // Legacy/no-manifest installs fall back to the most populated owner.
+      }
+      const forgetCandidates = forgetOwner ? listForgetCandidates(db, forgetOwner, 100).length : 0;
 
       console.log(`# Dream Report — ${today}\n`);
       console.log(`## Stats`);

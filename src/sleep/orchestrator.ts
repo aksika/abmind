@@ -233,7 +233,10 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
     // a resumed run never applies the factor twice.
     try {
       const { decayUndeliveredEpisodeProminence } = await import("../personal-episodes.js");
-      const cutoff = snapshot.lastSleepTimestamp ?? startedAt;
+      // A resumed cycle reuses its original start so the interval cutoff and
+      // the persisted decay marker stay identical across retries.
+      const cutoff = snapshot.lastSleepTimestamp
+        ?? (isResume && existingState !== null ? existingState.startedAt : startedAt);
       const decayed = decayUndeliveredEpisodeProminence(sleepData.getDb(), primaryUserId, cutoff);
       if (decayed > 0) logInfo(TAG, `[SLEEP] Decayed prominence for ${decayed} undelivered episode(s)`);
     } catch (err) {

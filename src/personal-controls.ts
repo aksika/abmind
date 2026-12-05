@@ -42,7 +42,16 @@ export function inspectPersonal(
       found: true,
       layer: "episode",
       owner: callerOwner,
-      record: { id: row.id, topic: row.topic, startTs: row.start_ts, endTs: row.end_ts, prominence: row.prominence, lastDeliveredAt: row.last_delivered_at ?? null, prominenceDecayedRunAt: row.prominence_decayed_run_at ?? null },      evidence: (() => {
+      record: {
+        id: row.id,
+        topic: row.topic,
+        startTs: row.start_ts,
+        endTs: row.end_ts,
+        prominence: row.prominence,
+        lastDeliveredAt: row.last_delivered_at ?? null,
+        prominenceDecayedRunAt: row.prominence_decayed_run_at ?? null,
+      },
+      evidence: (() => {
         try {
           return JSON.parse(row.evidence_excerpts);
         } catch {

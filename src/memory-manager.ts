@@ -320,7 +320,10 @@ export class MemoryManager implements IOperationalMemoryCore {
         try { consolidationFiles[tier] = readdirSync(join(this.config.memoryDir, tier)).filter(f => f.endsWith(".md")).length; } catch { /* */ }
       }
 
-      const forgetCandidates = userId ? listForgetCandidates(this.db, userId, 100).length : 0;
+      // No explicit user means the owner status surface: use the installation
+      // primary so the count matches the owner CLI forget list.
+      const forgetOwner = userId ?? this.getOwnerSnapshot() ?? undefined;
+      const forgetCandidates = forgetOwner ? listForgetCandidates(this.db, forgetOwner, 100).length : 0;
 
       let dbSizeBytes = 0;
       try {

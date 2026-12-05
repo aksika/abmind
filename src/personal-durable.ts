@@ -11,6 +11,7 @@
 
 import type Database from "better-sqlite3";
 import { generateSignature, hammingSimilarity } from "./signature-generator.js";
+import { localDate } from "./local-time.js";
 import { createSealedProjection, SEALED_FORMAT_VERSION } from "./sealed-memory.js";
 import { isPersonalReady } from "./personal-schema.js";
 import type { AuthorityClass } from "./personal-episodes.js";
@@ -589,7 +590,7 @@ export function fillDurableUsage(
   fill("last_recalled_at", opts.usage.lastRecalledAt, row.last_recalled_at === null);
   if (row.recall_timestamps === null && opts.usage.recallTimestamps && opts.usage.recallTimestamps.length > 0) {
     sets.push("recall_timestamps = ?");
-    values.push(JSON.stringify(opts.usage.recallTimestamps.slice(-20)));
+    values.push(JSON.stringify([...opts.usage.recallTimestamps].sort((left, right) => left - right).slice(-20)));
     changed.push("recall_timestamps");
   }
   fill("cited_count", opts.usage.citedCount, row.cited_count === null);
@@ -677,11 +678,12 @@ export function recordDurableDelivery(
     timestamps = [];
   }
   timestamps.push(now);
+  timestamps.sort((left, right) => left - right);
   if (timestamps.length > 20) timestamps = timestamps.slice(-20);
   const info = db.prepare(
     `UPDATE long_term_memories
        SET recall_count = COALESCE(recall_count, 0) + 1,
-           last_recalled_at = ?,
+           last_recalled_at = MAX(COALESCE(last_recalled_at, 0), ?),
            recall_timestamps = ?
      WHERE id = ? AND user_id = ? AND revision = ? AND superseded_by_id IS NULL`,
   ).run(now, JSON.stringify(timestamps), opts.memoryId, opts.userId, opts.expectedRevision);
@@ -733,6 +735,22 @@ export function applyRelevanceDelta(
   return info.changes === 1 ? { applied: true } : { applied: false, reason: "not_found" };
 }
 
+/** Local date of the owner message that evidences a change. */
+function evidenceLocalDate(
+  db: Database.Database,
+  userId: string,
+  evidence: DurableInput["evidence"],
+): string | null {
+  for (const entry of evidence) {
+    const match = /^messages:([1-9]\d*)$/u.exec(entry.ref);
+    if (!match) continue;
+    const row = db.prepare("SELECT timestamp FROM messages WHERE id = ? AND user_id = ?")
+      .get(Number(match[1]), userId) as { timestamp: number } | undefined;
+    if (row && Number.isFinite(row.timestamp)) return localDate(new Date(row.timestamp));
+  }
+  return null;
+}
+
 /**
  * #1820 B10: close the replaced claim and link it to its replacement in one
  * writer transaction. The old row's validity ends where the replacement
@@ -765,7 +783,10 @@ export function linkDurableSupersession(
   if (oldRow.memory_type !== newRow.memory_type) throw new Error("replacement must keep the claim type");
   if ((oldRow.topic ?? null) !== (newRow.topic ?? null)) throw new Error("replacement must keep the claim topic");
   if (oldRow.applicability_scope !== newRow.applicability_scope) throw new Error("replacement must keep the claim scope");
-  const validTo = opts.validTo ?? newRow.valid_from ?? todayLocal();
+  const validTo = opts.validTo
+    ?? newRow.valid_from
+    ?? evidenceLocalDate(db, opts.userId, opts.evidence)
+    ?? todayLocal();
   const patch = {
     supersession: {
       by: opts.newId,
@@ -985,6 +1006,56 @@ export function markDurableGraphExtracted(
   return { marked: info.changes === 1 };
 }
 
+/** Owner-message refs are the outcome's identity for replay dedupe. */
+function sameEvidenceRefs(left: string[], right: string[]): boolean {
+  const a = [...new Set(left)].sort();
+  const b = [...new Set(right)].sort();
+  return a.length === b.length && a.every((ref, index) => ref === b[index]);
+}
+
+/**
+ * A replay or resumed run can reach the writer after the event committed but
+ * before its receipt did. The event's provenance and evidence identify the
+ * same target/evidence pair, so the consumer must not run twice.
+ */
+function findRecordedOutcome(
+  db: Database.Database,
+  userId: string,
+  targetId: number,
+  evidence: DurableInput["evidence"],
+): number | null {
+  const wanted = evidence.map((entry) => entry.ref);
+  if (wanted.length === 0) return null;
+  let rows: Array<{ id: number; evidence: string }>;
+  try {
+    rows = db.prepare(
+      `SELECT id, evidence FROM long_term_memories
+       WHERE user_id = ? AND memory_type = 'event'
+         AND json_valid(provenance) AND json_extract(provenance, '$.outcomeOf') = ?
+         AND EXISTS (
+           SELECT 1 FROM json_each(long_term_memories.evidence) AS entry
+           WHERE json_extract(entry.value, '$.ref') = ?
+         )
+       ORDER BY id DESC`,
+    ).all(userId, targetId, wanted[0]) as Array<{ id: number; evidence: string }>;
+  } catch {
+    return null;
+  }
+  for (const row of rows) {
+    try {
+      const parsed: unknown = JSON.parse(row.evidence);
+      if (!Array.isArray(parsed)) continue;
+      const refs = parsed
+        .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === "object")
+        .map((entry) => (typeof entry["ref"] === "string" ? entry["ref"] : ""));
+      if (sameEvidenceRefs(refs, wanted)) return row.id;
+    } catch {
+      // Malformed evidence is not this outcome's identity.
+    }
+  }
+  return null;
+}
+
 /**
  * #1820 B16: record an owner-verified outcome event and apply its consumer
  * in one writer transaction. A lesson moves one confidence step; a goal
@@ -1005,13 +1076,20 @@ export function recordDurableOutcome(
   requireReady(db);
   const target = getDurable(db, opts.userId, opts.targetId);
   if (!target) throw new Error("outcome target not found");
+  if (target.memory_type !== "goal" && target.memory_type !== "decision" && target.memory_type !== "lesson") {
+    throw new Error("outcome target must be a goal, decision or lesson");
+  }
+  const applied: "lesson" | "goal" | "decision" = target.memory_type === "lesson"
+    ? "lesson"
+    : target.memory_type === "goal"
+      ? "goal"
+      : "decision";
+  const recorded = findRecordedOutcome(db, opts.userId, opts.targetId, opts.evidence);
+  if (recorded !== null) return { eventId: recorded, applied };
   if (target.revision !== opts.expectedRevision) throw new Error(`revision conflict (current=${target.revision})`);
   if (target.superseded_by_id !== null) throw new Error("outcome target is superseded");
   if (target.classification >= 3) throw new Error("sealed outcome target is refused");
   if (target.valid_to !== null && target.valid_to <= todayLocal()) throw new Error("outcome target is closed");
-  if (target.memory_type !== "goal" && target.memory_type !== "decision" && target.memory_type !== "lesson") {
-    throw new Error("outcome target must be a goal, decision or lesson");
-  }
   if (!opts.evidence.some((entry) => entry.kind === "user_message" || entry.kind === "user_confirmation")) {
     throw new Error("outcome requires owner evidence");
   }
@@ -1051,10 +1129,7 @@ export function recordDurableOutcome(
       });
     }
   })();
-  return {
-    eventId,
-    applied: target.memory_type === "lesson" ? "lesson" : target.memory_type === "goal" ? "goal" : "decision",
-  };
+  return { eventId, applied };
 }
 
 /**
