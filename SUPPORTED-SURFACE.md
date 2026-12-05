@@ -45,6 +45,14 @@ now in host-integration types) bound to the current identity. No host translatio
 or semantic policy objects are accepted.
 - `detectCitations`, `RecallMemoryRef`.
 
+## Topic wikis (#1972)
+- `WikiStore` — owner-only Markdown vault under `$ABMIND_HOME/topics/`, with topic declaration, versioned page read/write, source ingestion, page removal, staged approval and live-exchange filing. Durable operation and pending-filing state lives under `$ABMIND_HOME/wiki-state/`; topic logs carry the daemon-written machine-readable completed records.
+- Wire methods: `private.wikiDeclare`, `private.wikiRead`, `private.wikiSearch`, `private.wikiWrite`, `private.wikiPending`, `private.wikiApprove`. `wikiWrite` stages writes that consume an episode ref (`db:episode:<id>:<owner>:<version>`), a live exchange or supplied UTF-8 source bytes. Only the local owner CLI origin (`owner_cli`) can call `wikiApprove`; it is not a shared model tool. `wikiPending` is local-owner only.
+- `AbmindWikiApi` (`client.wiki`) and the exported `Wiki*` input/result types are the client contract. `AbmindClient` exposes `declare`, `read`, `search`, `write`, `pending`, and `approve`.
+- Shared model tools: `wiki_declare`, `wiki_read`, `wiki_search`, `wiki_write`; handlers `handleWikiDeclareTool`, `handleWikiReadTool`, `handleWikiSearchTool`, `handleWikiWriteTool`. `memory_recall` accepts a separate `wikiTopic` selector; normal/full recall adds versioned `artifact` refs for wiki pages, and fast recall performs zero wiki work.
+- Sleep: `readDeclaredTopicProfiles` supplies valid declared profiles to `builtinTopicProfileSource`; both #1974 grouping paths use them. Session start returns a bounded topic/count offer; a live filing is promoted to a completed log record once sleep persists its episode.
+- Owner CLI: `abmind wiki pending|show|approve|reject|declare|read`. Approval requires an interactive terminal and publishes the exact staged bytes.
+
 ## Feedback counters (#1913, retired #1928 A13)
 - Retired: `private.recordFeedback` and the `bumpCitedCount`/`bumpRejectedCount` helpers are gone with no alias. Reactions resolve the delivered answer for tracking only; no learning write is attempted or claimed. Legacy `cited_count`/`rejected_count` columns remain as historical data with no production reader; durable outcome feedback belongs to #1820.
 
@@ -79,7 +87,7 @@ or semantic policy objects are accepted.
 - `HostMemoryLifecycle` — provider-neutral lifecycle service (wraps `MemoryManager`).
 - `validateIdentity`, `isValidIdentityField`, `canAutoWrite`, `buildProvenance` — identity helpers.
 - `renderWakeUp` — neutral bounded-text session renderer. Host-side recall rendering, score/age floors, numeric-ref selection, and local clipping are retired.
-- Shared tools (#1968): `MEMORY_RECALL_TOOL`, `MEMORY_STORE_TOOL`, `SECRET_FIND_TOOL`, `SHARED_TOOL_DEFINITIONS`, `handleMemoryRecallTool`, `handleMemoryStoreTool`, `handleSecretFindTool`. `memory_store` has no quota and gates class 3 to the main origin; `secret_find` is main-origin and local-transport only and returns opaque execution-scoped handles. `SecretHandleStore`, `resolveSealedSecretHandle`, and `secretHandleEnvironmentVariable` let a harness inject plaintext only into a shell child's environment.
+- Shared tools (#1968): `MEMORY_RECALL_TOOL`, `MEMORY_STORE_TOOL`, `MEMORY_CORRECT_TOOL`, `SECRET_FIND_TOOL`, `WIKI_DECLARE_TOOL`, `WIKI_READ_TOOL`, `WIKI_SEARCH_TOOL`, `WIKI_WRITE_TOOL`, `SHARED_TOOL_DEFINITIONS`, and their handlers (including `handleWikiDeclareTool`/`handleWikiReadTool`/`handleWikiSearchTool`/`handleWikiWriteTool`). `memory_store` has no quota and gates class 3 to the main origin; `secret_find` is main-origin and local-transport only and returns opaque execution-scoped handles. `SecretHandleStore`, `resolveSealedSecretHandle`, and `secretHandleEnvironmentVariable` let a harness inject plaintext only into a shell child's environment.
 - `serveSleep` — owner-side standing-lease runner extracted from abtars' sleep capability. The harness supplies only `runPrompt`; abmind decides when sleep runs. It requires a local transport and throws for a signed remote one: sleep steps append to the daily file on the daemon's host, and a remote holder would keep the lease from a harness that can.
 - `AbmindConnection` — shared lazy host connection (local socket or named signed-WSS profile), RPC timeout, universal-contract check, reconnect cooldown, and connect listeners. `ConnectionLogger`, `ConnectionSnapshot`, `Connected`, `HostConnectionConfig` are its public types.
 - `buildHostIdentity`, `hostOperationKey`, `ContextVersionHolder` — shared host-adapter helpers for execution identity, idempotency keys, and the owner-file version a long-running host passes back as `contextVersion`.

@@ -179,7 +179,7 @@ export type { LocalPeerIdentity, LocalPeerIdentityProvider } from "./local-peer-
 // ── Abmind Service Protocol (#1379) ─────────────────────────────────────────
 
 export { AbmindClient, AbmindClientError } from "./abmind-client.js";
-export type { AbmindSystemApi, AbmindPrivateMemoryApi, AbmindOperatorApi } from "./abmind-client.js";
+export type { AbmindSystemApi, AbmindPrivateMemoryApi, AbmindOperatorApi, AbmindWikiApi } from "./abmind-client.js";
 export type { DoctorCheckResult, DoctorRepairAction, DoctorRepairResult, DoctorStatus } from "./abmind-protocol.js";
 export { AbmindService, AbmindRequestLedger } from "./abmind-service.js";
 export type { AbmindServiceConfig, ReservationResult } from "./abmind-service.js";
@@ -262,8 +262,11 @@ export {
   HostSessionStateStore,
   HOST_SESSION_IDLE_MS, HOST_SESSION_MAX_SESSIONS, HOST_SESSION_MAX_EXECUTIONS,
   HOST_SESSION_MAX_SUMMARIES, HOST_SESSION_MAX_SUMMARY_BYTES,
-  MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL, MEMORY_CORRECT_TOOL, SECRET_FIND_TOOL, SHARED_TOOL_DEFINITIONS,
+  MEMORY_RECALL_TOOL, MEMORY_STORE_TOOL, MEMORY_CORRECT_TOOL, SECRET_FIND_TOOL,
+  WIKI_DECLARE_TOOL, WIKI_READ_TOOL, WIKI_SEARCH_TOOL, WIKI_WRITE_TOOL,
+  SHARED_TOOL_DEFINITIONS,
   handleMemoryRecallTool, handleMemoryStoreTool, handleMemoryCorrectTool, handleSecretFindTool,
+  handleWikiDeclareTool, handleWikiReadTool, handleWikiSearchTool, handleWikiWriteTool,
   SecretHandleStore, resolveSealedSecretHandle, secretHandleEnvironmentVariable,
   SECRET_HANDLE_TTL_MS, SECRET_HANDLE_MAX,
 } from "./host-integration/index.js";
@@ -274,6 +277,21 @@ export type {
   SharedToolErrorCode, SecretHandleRef, SecretHandleOptions, SecretFindSuccess,
   ResolveSecretHandleResult,
 } from "./host-integration/index.js";
+
+// ── Topic wikis (#1972) ─────────────────────────────────────────────────────
+
+export { WikiStore, readTopicMeta, listTopicMetas, readDeclaredTopicProfiles } from "./wiki/index.js";
+export { resolveWikiTopic, searchWikiForRecall, recheckWikiArtifact } from "./wiki/index.js";
+export type {
+  WikiIdentity, WikiChange, WikiRemoval, WikiSourceInput, WikiLiveExchange,
+  WikiDeclareInput, WikiDeclareResult, WikiReadInput, WikiReadResult,
+  WikiSearchInput, WikiSearchMatch, WikiSearchResult, WikiCitation, WikiCitationStatus,
+  WikiWriteInput, WikiWriteResult, WikiWriteStatus,
+  WikiPendingInput, WikiPendingSummary, WikiPendingResult, WikiApproveInput,
+  WikiTopicMeta, WikiLogRecord, WikiLiveFilingState, WikiSessionOffer,
+  WikiSessionOfferTopic, WikiRecallItem, WikiRecallResult, WikiRecallQuery,
+  DeclaredTopicProfile,
+} from "./wiki/index.js";
 
 // ── Pi extension (#1975) ─────────────────────────────────────────────────────
 

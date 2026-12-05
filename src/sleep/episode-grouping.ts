@@ -15,12 +15,15 @@
  */
 
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { IEmbeddingProvider } from "../embedding-provider.js";
 import { groupExchangesByTopic } from "../personal-episodes.js";
 import type { EpisodeInput } from "../personal-episodes.js";
 import { groupExchanges, loadPrincipalMessages } from "../personal-exchanges.js";
 import { isConsumedSleepSession } from "./session-classification.js";
+import { abmindHome } from "../mem-paths.js";
+import { readDeclaredTopicProfiles } from "../wiki/profiles.js";
 import type { PersonalExchange } from "../personal-exchanges.js";
 import { isPersonalReady } from "../personal-schema.js";
 import type { PrivateMemoryMutationStore } from "../private-memory-mutation-store.js";
@@ -196,7 +199,9 @@ export async function groupSteppedEpisodes(input: EpisodeGroupingInput): Promise
     prepared.set(exchange.userMessageId, evidence);
     return true;
   });
-  const profiles = builtinTopicProfileSource().snapshot();
+  const profiles = builtinTopicProfileSource(
+    readDeclaredTopicProfiles(join(abmindHome(), "topics"), principal),
+  ).snapshot();
   const labels = await labelTopicExchanges({
     exchanges: eligible.map(e => ({
       userMessageId: e.userMessageId,

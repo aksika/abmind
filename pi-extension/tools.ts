@@ -15,6 +15,10 @@ import {
   handleMemoryStoreTool,
   handleMemoryCorrectTool,
   handleSecretFindTool,
+  handleWikiDeclareTool,
+  handleWikiReadTool,
+  handleWikiSearchTool,
+  handleWikiWriteTool,
 } from "../src/host-integration/shared-tools.js";
 
 export interface SharedToolAccess {
@@ -22,6 +26,11 @@ export interface SharedToolAccess {
   identity(): ExecutionIdentity | null;
   secretStore: SecretHandleStore;
   onRecallDelivered?(packet: import("../src/owned-recall-contract.js").OwnedRecallPacket): void;
+}
+
+function citationNote(citations: readonly import("../src/wiki/types.js").WikiCitation[]): string {
+  if (citations.length === 0) return "";
+  return `\n\n[citations: ${citations.map((citation) => `${citation.ref}=${citation.status}`).join("; ")}]`;
 }
 
 function requireAccess(access: SharedToolAccess): { client: AbmindClient; identity: ExecutionIdentity } {
@@ -68,6 +77,28 @@ export function registerSharedTools(pi: ExtensionAPI, access: SharedToolAccess):
           }
           case "secret_find": {
             const result = await handleSecretFindTool(params, { client, identity }, access.secretStore);
+            text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "wiki_declare": {
+            const result = await handleWikiDeclareTool(params, { client, identity });
+            text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "wiki_read": {
+            const result = await handleWikiReadTool(params, { client, identity });
+            text = result.ok
+              ? `[wiki ${result.result.topic}/${result.result.page} version ${result.result.version}]\n\n${result.result.content}${citationNote(result.result.citations)}`
+              : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "wiki_search": {
+            const result = await handleWikiSearchTool(params, { client, identity });
+            text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
+            break;
+          }
+          case "wiki_write": {
+            const result = await handleWikiWriteTool(params, { client, identity });
             text = result.ok ? JSON.stringify(result.result, null, 2) : `${result.code}: ${result.message}`;
             break;
           }

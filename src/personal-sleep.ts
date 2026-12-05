@@ -15,6 +15,7 @@
 
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { getAbmindEnv } from "./env-schema.js";
 import type { IEmbeddingProvider } from "./embedding-provider.js";
 import { groupExchangesByTopic } from "./personal-episodes.js";
@@ -23,6 +24,8 @@ import { findClaimConflicts } from "./personal-beliefs.js";
 import type { PrivateMemoryMutationStore } from "./private-memory-mutation-store.js";
 import { isPersonalReady, getPersonalState } from "./personal-schema.js";
 import { writeReceipts } from "./sleep/receipts.js";
+import { abmindHome } from "./mem-paths.js";
+import { readDeclaredTopicProfiles } from "./wiki/profiles.js";
 import { CONSUMED_SESSION_SQL, isDurableTypeAllowedForPurpose, purposeOfMessage } from "./sleep/session-classification.js";
 import type { SessionPurpose } from "./sleep/session-classification.js";
 import {
@@ -352,7 +355,9 @@ export async function settleSleepProposals(
     }]);
     return { episodes: [], promoted: 0, declined: 1 };
   }
-  const profiles = builtinTopicProfileSource().snapshot();
+  const profiles = builtinTopicProfileSource(
+    readDeclaredTopicProfiles(join(abmindHome(), "topics"), opts.owner),
+  ).snapshot();
   const deadlineAt = opts.labelingDeadlineAt ?? Date.now() + TOPIC_LABELING_DEADLINE_MS;
   const labels = await labelTopicExchanges({
     exchanges: unbound.map((exchange) => ({

@@ -38,7 +38,11 @@ import { composeSessionContext } from "./session-context.js";
 import { isMemoryTestMode, joinCoreParts } from "./core-composition.js";
 import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "./user-utils.js";
 import { getPersonalState } from "./personal-schema.js";
-import { recallProjectionStatus } from "./recall-projection-build.js";
+import { episodeSourceVersion, recallProjectionStatus } from "./recall-projection-build.js";
+import { isSuppressedByForget } from "./personal-forget.js";
+import { WikiStore, WikiStoreError } from "./wiki/index.js";
+import type { WikiIdentity } from "./wiki/types.js";
+import { parseWikiEpisodeRef } from "./wiki/types.js";
 
 type RecallProjectionStatus = ReturnType<typeof recallProjectionStatus>;
 
@@ -88,7 +92,12 @@ function storeOkOrThrow(storeResult: PrivateMutationStatusV1): void {
 export async function dispatchPrivateRecall(
   manager: MemoryManager,
   params: Parameters<MemoryManager["recall"]>[0],
-  context?: { principalId?: string; allowPrivateDelegation?: boolean },
+  context?: {
+    principalId?: string;
+    allowPrivateDelegation?: boolean;
+    authenticatedBy?: ServiceCallContext["authenticatedBy"];
+    allowedMethods?: ReadonlySet<AbmindMethod>;
+  },
   sessionState?: import("./host-integration/session-state.js").HostSessionStateStore,
 ): Promise<Awaited<ReturnType<MemoryManager["recall"]>>> {
   // #1928 M4 — the wire carries the owned-v1 request; the owner core plans,
@@ -99,6 +108,9 @@ export async function dispatchPrivateRecall(
   const packet = await manager.recall(params, {
     ...(context && context.allowPrivateDelegation !== true && context.principalId !== undefined
       ? { transportPrincipal: context.principalId }
+      : {}),
+    ...(context !== undefined
+      ? { wikiAllowed: context.authenticatedBy !== "signed_peer" || context.allowedMethods?.has("private.wikiRead") === true }
       : {}),
   });
   const db = getMemoryDb(manager);
@@ -463,6 +475,168 @@ export function dispatchMemoryActionsDismiss(
   }
 }
 
+// ── Topic wiki handlers (#1972) ────────────────────────────────────────────
+
+const WIKI_WRITE_DENIED_ORIGINS: ReadonlySet<string> = new Set([
+  "subagent", "cron", "flush", "maintenance", "peer",
+]);
+
+function wikiStoreFor(principal: string): WikiStore {
+  return new WikiStore({ owner: principal });
+}
+
+function wikiError(err: unknown): never {
+  if (err instanceof WikiStoreError) {
+    const code = err.code === "not_found"
+      ? "not_found"
+      : err.code === "conflict"
+        ? "conflict"
+        : err.code === "unauthorized"
+          ? "unauthorized"
+          : err.code === "unavailable"
+            ? "unavailable"
+            : "validation_error";
+    throw new PrivateMutationError(errorBodyV1(code, err.message, "pre_dispatch"));
+  }
+  throw err;
+}
+
+function requireWikiIdentity(
+  context: ServiceCallContext | undefined,
+  identity: WikiIdentity,
+  opts?: { write?: boolean; localOnly?: boolean },
+): void {
+  if (!context) throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki calls require an authenticated context", "pre_dispatch"));
+  if (identity.principal !== context.principalId) {
+    throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki identity does not match the transport principal", "pre_dispatch"));
+  }
+  if (opts?.localOnly === true && context.authenticatedBy === "signed_peer") {
+    throw new PrivateMutationError(errorBodyV1("unauthorized", "This wiki method is local-owner only", "pre_dispatch"));
+  }
+  if (opts?.write === true && identity.origin !== undefined && WIKI_WRITE_DENIED_ORIGINS.has(identity.origin)) {
+    throw new PrivateMutationError(errorBodyV1("unauthorized", "Wiki mutations require a main owner context", "pre_dispatch"));
+  }
+}
+
+function validateWikiEpisodeRefs(
+  manager: MemoryManager,
+  identity: WikiIdentity,
+  refs: readonly string[] | undefined,
+): void {
+  if (refs === undefined || refs.length === 0) return;
+  const db = getMemoryDb(manager);
+  if (!db) throw new PrivateMutationError(errorBodyV1("unavailable", "Memory is not initialized", "pre_dispatch"));
+  for (const ref of refs) {
+    const parsed = parseWikiEpisodeRef(ref, identity.principal);
+    if (parsed === null) {
+      throw new PrivateMutationError(errorBodyV1("validation_error", `invalid episode ref: ${ref}`, "pre_dispatch"));
+    }
+    const row = db.prepare(
+      "SELECT user_id, classification, topic, outcomes, unresolved, evidence_excerpts FROM short_term_memories WHERE id = ?",
+    ).get(parsed.episodeId) as
+      | { user_id: string; classification: number; topic: string; outcomes: string | null; unresolved: string | null; evidence_excerpts: string }
+      | undefined;
+    if (row === undefined) {
+      throw new PrivateMutationError(errorBodyV1("not_found", `episode ${parsed.episodeId} no longer exists`, "pre_dispatch"));
+    }
+    if (row.user_id !== identity.principal) {
+      throw new PrivateMutationError(errorBodyV1("unauthorized", `episode ${parsed.episodeId} owner mismatch`, "pre_dispatch"));
+    }
+    if (row.classification > 1) {
+      throw new PrivateMutationError(errorBodyV1("unauthorized", `episode ${parsed.episodeId} exceeds the wiki classification ceiling`, "pre_dispatch"));
+    }
+    if (episodeSourceVersion(row.topic, row.outcomes, row.unresolved, row.evidence_excerpts) !== parsed.version) {
+      throw new PrivateMutationError(errorBodyV1("conflict", `episode ${parsed.episodeId} changed`, "pre_dispatch"));
+    }
+    if (isSuppressedByForget(db, identity.principal, { episodeId: parsed.episodeId })) {
+      throw new PrivateMutationError(errorBodyV1("unauthorized", `episode ${parsed.episodeId} is forgotten`, "pre_dispatch"));
+    }
+  }
+}
+
+export function dispatchWikiDeclare(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  input: AbmindMethodMap["private.wikiDeclare"]["input"],
+): AbmindMethodMap["private.wikiDeclare"]["output"] {
+  void manager;
+  requireWikiIdentity(context, input.identity, { write: true });
+  try {
+    return wikiStoreFor(input.identity.principal).declareTopic(input);
+  } catch (err) {
+    return wikiError(err);
+  }
+}
+
+export function dispatchWikiRead(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  input: AbmindMethodMap["private.wikiRead"]["input"],
+): AbmindMethodMap["private.wikiRead"]["output"] {
+  void manager;
+  requireWikiIdentity(context, input.identity);
+  try {
+    return wikiStoreFor(input.identity.principal).read(input, getMemoryDb(manager) ?? undefined);
+  } catch (err) {
+    return wikiError(err);
+  }
+}
+
+export function dispatchWikiSearch(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  input: AbmindMethodMap["private.wikiSearch"]["input"],
+): AbmindMethodMap["private.wikiSearch"]["output"] {
+  void manager;
+  requireWikiIdentity(context, input.identity);
+  try {
+    return wikiStoreFor(input.identity.principal).search(input);
+  } catch (err) {
+    return wikiError(err);
+  }
+}
+
+export function dispatchWikiWrite(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  input: AbmindMethodMap["private.wikiWrite"]["input"],
+): AbmindMethodMap["private.wikiWrite"]["output"] {
+  requireWikiIdentity(context, input.identity, { write: true });
+  validateWikiEpisodeRefs(manager, input.identity, input.episodeRefs);
+  try {
+    return wikiStoreFor(input.identity.principal).write(input);
+  } catch (err) {
+    return wikiError(err);
+  }
+}
+
+export function dispatchWikiPending(
+  context: ServiceCallContext | undefined,
+  input: AbmindMethodMap["private.wikiPending"]["input"],
+): AbmindMethodMap["private.wikiPending"]["output"] {
+  requireWikiIdentity(context, input.identity, { localOnly: true });
+  try {
+    return wikiStoreFor(input.identity.principal).pending(input);
+  } catch (err) {
+    return wikiError(err);
+  }
+}
+
+export function dispatchWikiApprove(
+  manager: MemoryManager,
+  context: ServiceCallContext | undefined,
+  input: AbmindMethodMap["private.wikiApprove"]["input"],
+): AbmindMethodMap["private.wikiApprove"]["output"] {
+  requireWikiIdentity(context, input.identity, { write: true, localOnly: true });
+  try {
+    return wikiStoreFor(input.identity.principal).approve(input, (refs) => {
+      validateWikiEpisodeRefs(manager, input.identity, refs);
+    });
+  } catch (err) {
+    return wikiError(err);
+  }
+}
+
 // ── Typed handler table (#1885) ────────────────────────────────────────────
 // The service dispatches through this table instead of a per-method switch.
 // The method subset is declared explicitly: registry `domain` cannot define
@@ -489,7 +663,13 @@ export type MemoryHandlerMethod =
   | "private.dreamQuestions.list"
   | "private.dreamQuestions.dismiss"
   | "private.actions.list"
-  | "private.actions.dismiss";
+  | "private.actions.dismiss"
+  | "private.wikiDeclare"
+  | "private.wikiRead"
+  | "private.wikiSearch"
+  | "private.wikiWrite"
+  | "private.wikiPending"
+  | "private.wikiApprove";
 
 export const MEMORY_HANDLERS: {
   [K in MemoryHandlerMethod]: (
@@ -517,6 +697,12 @@ export const MEMORY_HANDLERS: {
   "private.dreamQuestions.dismiss": (deps, input) => dispatchDreamDismiss(deps.manager, input),
   "private.actions.list": (deps, input) => dispatchMemoryActionsList(deps.manager, input),
   "private.actions.dismiss": (deps, input) => dispatchMemoryActionsDismiss(deps.manager, input),
+  "private.wikiDeclare": (deps, input) => dispatchWikiDeclare(deps.manager, deps.context, input),
+  "private.wikiRead": (deps, input) => dispatchWikiRead(deps.manager, deps.context, input),
+  "private.wikiSearch": (deps, input) => dispatchWikiSearch(deps.manager, deps.context, input),
+  "private.wikiWrite": (deps, input) => dispatchWikiWrite(deps.manager, deps.context, input),
+  "private.wikiPending": (deps, input) => dispatchWikiPending(deps.context, input),
+  "private.wikiApprove": (deps, input) => dispatchWikiApprove(deps.manager, deps.context, input),
 };
 
 // Compile-time proof that the subset lists real methods (a typo fails here,

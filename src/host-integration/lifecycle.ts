@@ -39,6 +39,8 @@ import { redactSecrets } from "../redact-secrets.js";
 import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "../user-utils.js";
 import { reactionForEmoji } from "../personal-metadata.js";
 import { applyCompletionUsage, claimReactionUsage, recordPacketDeliveries } from "../personal-usage.js";
+import { WikiStore } from "../wiki/store.js";
+import { logWarn } from "../mem-logger.js";
 
 function makeDiagnostic(operation: string, code: string, message: string): HostDiagnostic {
   return { operation, code, message };
@@ -65,6 +67,9 @@ export class HostMemoryLifecycle {
       ...(options.sessionState !== undefined ? { sessionState: options.sessionState } : {}),
       onDurableCorrection: options.onDurableCorrection,
       ...(options.lastSleepRun !== undefined ? { lastSleepRun: options.lastSleepRun } : {}),
+      ...(options.wikiAllowed !== undefined ? { wikiAllowed: options.wikiAllowed } : {}),
+      ...(options.wikiTopicsDir !== undefined ? { wikiTopicsDir: options.wikiTopicsDir } : {}),
+      ...(options.wikiStateDir !== undefined ? { wikiStateDir: options.wikiStateDir } : {}),
     };
   }
 
@@ -180,6 +185,51 @@ export class HostMemoryLifecycle {
     return marker === null ? "0" : String(marker);
   }
 
+  /** #1972: bounded topic/count offers for the interactive owner. */
+  private wikiOfferText(identity: ExecutionIdentity): string {
+    if (this.options.wikiAllowed === false) return "";
+    if (NON_PRIMARY_ORIGINS.has(identity.origin)) return "";
+    const snapshot = this.memory.getOwnerSnapshot?.() ?? null;
+    if (snapshot !== null && snapshot !== identity.principalId) return "";
+    const db = getMemoryDb(this.memory);
+    if (!db) return "";
+    try {
+      const store = new WikiStore({
+        owner: identity.principalId,
+        ...(this.options.wikiTopicsDir !== undefined ? { topicsDir: this.options.wikiTopicsDir } : {}),
+        ...(this.options.wikiStateDir !== undefined ? { stateDir: this.options.wikiStateDir } : {}),
+      });
+      return store.buildSessionOffer(db).text;
+    } catch (err) {
+      logWarn("lifecycle", `wiki offer skipped: ${err instanceof Error ? err.message : String(err)}`);
+      return "";
+    }
+  }
+
+  /** #1972: attach completed-turn message ids to a staged live filing. */
+  private attachWikiLiveFiling(identity: ExecutionIdentity, messageIds: readonly number[]): void {
+    if (this.options.wikiAllowed === false || messageIds.length === 0) return;
+    const snapshot = this.memory.getOwnerSnapshot?.() ?? null;
+    if (snapshot !== null && snapshot !== identity.principalId) return;
+    try {
+      const store = new WikiStore({
+        owner: identity.principalId,
+        ...(this.options.wikiTopicsDir !== undefined ? { topicsDir: this.options.wikiTopicsDir } : {}),
+        ...(this.options.wikiStateDir !== undefined ? { stateDir: this.options.wikiStateDir } : {}),
+      });
+      store.attachLiveFiling({
+        principal: identity.principalId,
+        origin: identity.origin,
+        host: identity.host,
+        conversation: identity.conversationId,
+        execution: identity.executionId,
+        generation: identity.generation ?? 0,
+      }, messageIds);
+    } catch (err) {
+      logWarn("lifecycle", `wiki live filing link skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private fullSessionBlocks(identity: ExecutionIdentity, maxChars: number, modelContextTokens?: number): SessionContextBlocks {
     const version = this.contextVersionFor(this.currentSleepMarker());
     // The same composition behind assembleSessionContext; this method only
@@ -281,13 +331,20 @@ export class HostMemoryLifecycle {
       }
 
       const maxChars = Math.max(1, Math.floor(input.maxChars));
-      const context = renderWakeUp(this.memory, maxChars, identity.principalId);
+      const wikiOffer = this.wikiOfferText(identity);
+      const wake = renderWakeUp(this.memory, maxChars, identity.principalId);
+      const context = wikiOffer === "" ? wake : `${wake}\n\n${wikiOffer}`;
       this.recordSleepMarker(identity);
       if (input.fullContext !== true) {
         return { ok: true, context, diagnostics: allDiags };
       }
       const blocks = this.fullSessionBlocks(identity, maxChars, input.modelContextTokens);
-      return { ok: true, context, diagnostics: allDiags, blocks };
+      return {
+        ok: true,
+        context,
+        diagnostics: allDiags,
+        blocks: wikiOffer === "" ? blocks : { ...blocks, wakeUp: `${blocks.wakeUp}\n\n${wikiOffer}` },
+      };
     } catch (err) {
       return this.fail<StartSessionResult>("startSession", err);
     }
@@ -533,6 +590,8 @@ export class HostMemoryLifecycle {
           ...(correctionResults.length > 0 ? { diagnostics: correctionResults } : {}),
         };
       }
+
+      this.attachWikiLiveFiling(identity, captured.ids);
 
       // #1820 B5: count only refs delivered to this execution and still
       // current at write time. Counter failures never fail the completion.

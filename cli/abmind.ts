@@ -123,6 +123,7 @@ const DISPATCH: readonly Entry[] = [
   { name: "personal",        file: "abmind-personal.js",      help: "Personal lifecycle: status, inspect, explain, recall, belief, correct, scope, forget, forget-candidates" },
   { name: "questions",       file: "abmind-questions.js",     help: "List or dismiss the owner's Dreamy questions" },
   { name: "actions",         file: "abmind-actions.js",       help: "List or dismiss the owner's open-loop actions" },
+  { name: "wiki",            file: "abmind-wiki.js",          help: "Topic wikis: pending, show, approve, reject, declare, read" },
   { name: "service",         file: "abmind-service.js",       help: "DEPRECATED — use 'abmind start|stop|restart'" },
   { name: "mcp",             file: "abmind-mcp.js",           help: "Start MCP server (stdio)" },
   { name: "tools",           file: "abmind-tools.js",         help: "Print canonical memory tool definitions (--json)" },

@@ -101,9 +101,10 @@ export function isOwnerSession(policy: SessionPolicy): boolean {
 export function memoryToolDenies(policy: SessionPolicy, remote: boolean): string[] {
   switch (policy.class) {
     case "im-shared":
-      return ["memory_recall", "memory_store", "memory_correct", "secret_find", "secret_exec"];
+      return ["memory_recall", "memory_store", "memory_correct", "secret_find", "secret_exec",
+        "wiki_declare", "wiki_read", "wiki_search", "wiki_write"];
     case "subagent":
-      return ["memory_store", "memory_correct", "secret_find", "secret_exec"];
+      return ["memory_store", "memory_correct", "secret_find", "secret_exec", "wiki_declare", "wiki_write"];
     case "maintenance":
       return [];
     case "owner":

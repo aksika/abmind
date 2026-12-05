@@ -62,8 +62,14 @@ describe("abmind-protocol", () => {
     expect(methods).toContain("private.dreamQuestions.dismiss");
     expect(methods).toContain("private.actions.list");
     expect(methods).toContain("private.actions.dismiss");
+    expect(methods).toContain("private.wikiDeclare");
+    expect(methods).toContain("private.wikiRead");
+    expect(methods).toContain("private.wikiSearch");
+    expect(methods).toContain("private.wikiWrite");
+    expect(methods).toContain("private.wikiPending");
+    expect(methods).toContain("private.wikiApprove");
     expect(methods).toContain("operator.requestRecallVectors");
-    expect(methods.length).toBe(56);
+    expect(methods.length).toBe(62);
   });
 
   it("assigns correct domains to system methods", () => {

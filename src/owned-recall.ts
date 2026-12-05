@@ -13,6 +13,8 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { getMemoryDb, getMemoryDir } from "./memory-manager.js";
+import { abmindHome } from "./mem-paths.js";
+import { recheckWikiArtifact, searchWikiForRecall } from "./wiki/recall.js";
 import type { MemoryManager } from "./memory-manager.js";
 import { personalSkipVerdict } from "./personal-recall.js";
 import { isSuppressedByForget } from "./personal-forget.js";
@@ -147,6 +149,10 @@ export interface OwnedRecallOptions {
    * search. M4's owned callers never send explicit intent with fast.
    */
   readonly skipAllowed?: boolean;
+  /** #1972: wiki data is available only with the owner/read-grant boundary. */
+  readonly wikiAllowed?: boolean;
+  /** Test seam; production uses `$ABMIND_HOME/topics`. */
+  readonly wikiTopicsDir?: string;
 }
 
 /**
@@ -301,7 +307,8 @@ export async function ownedRecall(
     : [request.query?.text ?? "", ...((request.query?.keywords ?? []) as readonly string[])].join(" ").trim();
   const explicitKeywords = (request.query?.keywords ?? []) as readonly string[];
   const contextTerms = usable.length > 0 ? extractSignificantTerms(usable.map((s) => s.text)).slice(0, 16) : [];
-  const anchorHash = anchorHashOf(anchor, explicitKeywords, contextTerms, request.filters ?? {}, principal);
+  const anchorWithWiki = request.wikiTopic !== undefined ? `${request.wikiTopic}\n${anchor}` : anchor;
+  const anchorHash = anchorHashOf(anchorWithWiki, explicitKeywords, contextTerms, request.filters ?? {}, principal);
   const filtersHash = anchorHashOf("", [], [], request.filters ?? {}, principal);
 
   // Serving generation barrier: without a trusted generation, recall is
@@ -388,13 +395,75 @@ export async function ownedRecall(
     };
   }
 
+  // #1972: wiki pages are an explicit normal/full stage. Fast does zero wiki
+  // work. A missing or ambiguous wiki is an omission, never a recall failure.
+  const wikiTopicsDir = opts?.wikiTopicsDir ?? join(abmindHome(), "topics");
+  const wikiCeiling = request.filters?.classificationCeiling ?? 2;
+  let wikiItems: OwnedPipelineItem[] = [];
+  if (request.profile === "recall_fast") {
+    pipelineOutcomes = { ...pipelineOutcomes, wiki: { status: "disabled", hitCount: 0, reason: "fast-profile" } };
+  } else if (opts?.wikiAllowed === false) {
+    pipelineOutcomes = { ...pipelineOutcomes, wiki: { status: "disabled", hitCount: 0, reason: "no-wiki-grant" } };
+  } else if (wikiCeiling < 1) {
+    pipelineOutcomes = { ...pipelineOutcomes, wiki: { status: "disabled", hitCount: 0, reason: "classification-ceiling" } };
+  } else if (Date.now() >= startedAt + effective.deadlineMs) {
+    pipelineOutcomes = { ...pipelineOutcomes, wiki: { status: "deadline", hitCount: 0, reason: "deadline-exhausted" } };
+    omissionReasons.push("wiki-stage-deadline");
+  } else {
+    try {
+      const wiki = searchWikiForRecall({
+        topicsDir: wikiTopicsDir,
+        principal,
+        ...(request.wikiTopic !== undefined ? { selector: request.wikiTopic } : {}),
+        query: anchor,
+        keywords: explicitKeywords,
+        deadlineAt: startedAt + effective.deadlineMs,
+      });
+      wikiItems = wiki.items.map((item) => ({
+        key: item.key,
+        ref: item.ref,
+        docId: null,
+        excerpt: item.excerpt,
+        authority: item.authority,
+        scope: item.scope,
+        currentness: item.currentness,
+        rationale: item.rationale,
+        provenance: item.provenance,
+        sourceRefs: [...item.sourceRefs],
+        sourceMessageIds: [...item.sourceMessageIds],
+        weaker: false,
+        required: false,
+        score: item.score,
+      }));
+      const status = wiki.status === "completed"
+        ? "completed"
+        : wiki.status === "ambiguous"
+          ? "failed"
+          : "no-hit";
+      pipelineOutcomes = {
+        ...pipelineOutcomes,
+        wiki: { status, hitCount: wiki.items.length, ...(wiki.reason !== undefined ? { reason: wiki.reason } : {}) },
+      };
+      if (wiki.status === "ambiguous") omissionReasons.push("wiki-topic-ambiguous");
+      if (wiki.status === "unreadable") omissionReasons.push(`wiki-unreadable: ${wiki.reason ?? "unreadable"}`);
+      if (wiki.status === "missing" && request.wikiTopic !== undefined) omissionReasons.push("wiki-topic-missing");
+    } catch (err) {
+      pipelineOutcomes = {
+        ...pipelineOutcomes,
+        wiki: { status: "failed", hitCount: 0, reason: err instanceof Error ? err.message.slice(0, 160) : "wiki failed" },
+      };
+      omissionReasons.push("wiki-stage-failed");
+    }
+  }
+  if (wikiItems.length > 0) pipelineItems = [...wikiItems, ...pipelineItems];
+
   // Publication gate: revalidate every candidate against current sources
   // after every external await. A changed source is omitted, never
   // substituted; late completions can never publish.
   const items: OwnedPacketItem[] = [];
   const memoryDir = getMemoryDir(manager);
   for (const item of pipelineItems) {
-    const problem = recheckItemForPublication(db, principal, item, memoryDir);
+    const problem = recheckItemForPublication(db, principal, item, memoryDir, wikiTopicsDir);
     if (problem !== null) {
       omissionReasons.push(problem);
       continue;
@@ -530,9 +599,13 @@ function recheckItemForPublication(
   principal: string,
   item: OwnedPipelineItem,
   memoryDir: string | null,
+  wikiTopicsDir: string,
 ): string | null {
   const ref = item.ref;
   if (ref.kind === "artifact") {
+    if (ref.artifact.startsWith("topics/")) {
+      return recheckWikiArtifact(wikiTopicsDir, principal, ref.artifact, ref.contentVersion);
+    }
     // Artifact evidence revalidates against the file: it must still exist
     // under the canonical summary roots with matching owner provenance and
     // unchanged content version, and no forget barrier may be pending.

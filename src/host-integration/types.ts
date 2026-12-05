@@ -43,6 +43,11 @@ export interface HostLifecycleOptions {
   readonly onDurableCorrection?: (() => void) | undefined;
   /** Latest coordinator run, or null. Absent disables post-sleep refresh. */
   readonly lastSleepRun?: () => SleepMarkerRun | null;
+  /** #1972: owner/read-grant boundary for wiki offers and live filing links. */
+  readonly wikiAllowed?: boolean;
+  /** Test seams; production uses `$ABMIND_HOME/topics` and `wiki-state`. */
+  readonly wikiTopicsDir?: string;
+  readonly wikiStateDir?: string;
 }
 
 export interface StartSessionInput {

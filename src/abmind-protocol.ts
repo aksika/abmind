@@ -24,6 +24,11 @@ import type {
 } from "./host-integration/types.js";
 import type { FindSealedSecretsInput, ResolveSealedSecretInput, ResolveSealedSecretResult, SealedSecretRefV1 } from "./sealed-secret-service.js";
 import { redactSecrets } from "./redact-secrets.js";
+import type {
+  WikiApproveInput, WikiDeclareInput, WikiDeclareResult, WikiPendingInput,
+  WikiPendingResult, WikiReadInput, WikiReadResult, WikiSearchInput,
+  WikiSearchResult, WikiWriteInput, WikiWriteResult,
+} from "./wiki/types.js";
 
 export const ABMIND_PROTOCOL_VERSION = 1 as const;
 export { ABMIND_VERSION } from "./_version.js";
@@ -288,6 +293,15 @@ export interface AbmindMethodMap {
     output: MemoryActionDismissResult;
   };
 
+  // #1972 — owner-scoped topic wikis. `wiki_pending`/`wiki_approve` are for
+  // the local owner CLI, not shared model tools.
+  "private.wikiDeclare": { input: WikiDeclareInput; output: WikiDeclareResult };
+  "private.wikiRead": { input: WikiReadInput; output: WikiReadResult };
+  "private.wikiSearch": { input: WikiSearchInput; output: WikiSearchResult };
+  "private.wikiWrite": { input: WikiWriteInput; output: WikiWriteResult };
+  "private.wikiPending": { input: WikiPendingInput; output: WikiPendingResult };
+  "private.wikiApprove": { input: WikiApproveInput; output: WikiWriteResult };
+
   // ── Sleep service (#1381) ──────────────────────────────────────────────────
   "sleep.start": {
     input: { mode: "scheduled" | "manual"; level?: string; fresh?: boolean };
@@ -502,6 +516,12 @@ export const METHOD_REGISTRY: { [K in AbmindMethod]: MethodEntry<K> } = {
   "private.dreamQuestions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
   "private.actions.list": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 65536 },
   "private.actions.dismiss": { domain: "private", mutation: "mutate", safety: "single-row-state-cas", maxInputBytes: 2048, maxOutputBytes: 1024 },
+  "private.wikiDeclare": { domain: "private", mutation: "mutate", maxInputBytes: 8192, maxOutputBytes: 8192 },
+  "private.wikiRead": { domain: "private", mutation: "read", maxInputBytes: 4096, maxOutputBytes: 131072 },
+  "private.wikiSearch": { domain: "private", mutation: "read", maxInputBytes: 8192, maxOutputBytes: 131072 },
+  "private.wikiWrite": { domain: "private", mutation: "mutate", maxInputBytes: 262144, maxOutputBytes: 65536 },
+  "private.wikiPending": { domain: "private", mutation: "read", maxInputBytes: 2048, maxOutputBytes: 131072 },
+  "private.wikiApprove": { domain: "private", mutation: "mutate", maxInputBytes: 2048, maxOutputBytes: 65536 },
 
   // ── Sleep service (#1381, system domain with capability gates) ─────────────
   "sleep.start": { domain: "system", mutation: "mutate", capability: "sleep_start", maxInputBytes: 2048, maxOutputBytes: 2048 },

@@ -32,9 +32,21 @@ import { OWNED_PROFILE_BOUNDS, OWNED_RECALL_CONTRACT } from "../owned-recall-con
 import type { OwnedRecallPacket, OwnedRecallProfile } from "../owned-recall-contract.js";
 import type { SealedSecretRefV1 } from "../sealed-secret-service.js";
 import type { ExecutionIdentity } from "./types.js";
+import type {
+  WikiDeclareResult, WikiIdentity, WikiPendingResult, WikiReadResult,
+  WikiSearchResult, WikiWriteResult,
+} from "../wiki/types.js";
 import { NON_PRIMARY_ORIGINS } from "./types.js";
 
-export type SharedToolName = "memory_recall" | "memory_store" | "memory_correct" | "secret_find";
+export type SharedToolName =
+  | "memory_recall"
+  | "memory_store"
+  | "memory_correct"
+  | "secret_find"
+  | "wiki_declare"
+  | "wiki_read"
+  | "wiki_search"
+  | "wiki_write";
 
 export interface SharedToolDefinition {
   readonly name: SharedToolName;
@@ -70,6 +82,7 @@ export const MEMORY_RECALL_TOOL: SharedToolDefinition = {
       },
       text: { type: "string", minLength: 1, description: "Optional verbatim anchor." },
       profile: { type: "string", enum: ["recall_normal", "recall_full"] },
+      wikiTopic: { type: "string", minLength: 1, description: "Optional declared topic wiki selector (separate from personal filters.topic)." },
       limit: { type: "integer", minimum: 1, maximum: 50 },
     },
   },
@@ -158,11 +171,127 @@ export const SECRET_FIND_TOOL: SharedToolDefinition = {
   },
 };
 
+export const WIKI_DECLARE_TOOL: SharedToolDefinition = {
+  name: "wiki_declare",
+  description: "Declare one research topic wiki. Creates the topic folder, schema, index and log. Only at the owner's request.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["title"],
+    properties: {
+      title: { type: "string", minLength: 1, description: "Human-readable topic title." },
+      profile: { type: "string", minLength: 1, description: "Short English topic description used by sleep labeling." },
+    },
+  },
+};
+
+export const WIKI_READ_TOOL: SharedToolDefinition = {
+  name: "wiki_read",
+  description: "Read one page from a declared topic wiki and return its content version for a later wiki_write.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["topic"],
+    properties: {
+      topic: { type: "string", minLength: 1, description: "Topic identifier, for example ai-alignment." },
+      page: { type: "string", minLength: 1, description: "Topic-relative page, defaults to index.md." },
+    },
+  },
+};
+
+export const WIKI_SEARCH_TOOL: SharedToolDefinition = {
+  name: "wiki_search",
+  description: "Search one or all declared topic wikis using the topic index and Markdown pages. Returns bounded matches without a persistent index.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["query"],
+    properties: {
+      query: { type: "string", minLength: 1, description: "Search words from the owner's question." },
+      topic: { type: "string", minLength: 1, description: "Optional topic identifier." },
+      limit: { type: "integer", minimum: 1, maximum: 20 },
+    },
+  },
+};
+
+export const WIKI_WRITE_TOOL: SharedToolDefinition = {
+  name: "wiki_write",
+  description: "Propose versioned changes, removals, source ingestion or episode filing for a declared topic wiki. Writes that consume an episode, a live exchange or source bytes are staged for local owner approval; never claim they were published before approval.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["topic"],
+    properties: {
+      topic: { type: "string", minLength: 1, description: "Topic identifier." },
+      operationId: { type: "string", minLength: 8, description: "Stable retry identity returned by a previous call." },
+      changes: {
+        type: "array",
+        maxItems: 20,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["page", "content"],
+          properties: {
+            page: { type: "string", minLength: 1 },
+            content: { type: "string" },
+            expectedVersion: { type: "string", minLength: 64, maxLength: 64 },
+          },
+        },
+      },
+      removals: {
+        type: "array",
+        maxItems: 20,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["page"],
+          properties: {
+            page: { type: "string", minLength: 1 },
+            expectedVersion: { type: "string", minLength: 64, maxLength: 64 },
+          },
+        },
+      },
+      episodeRefs: {
+        type: "array",
+        maxItems: 20,
+        items: { type: "string", minLength: 1 },
+        description: "Owner-bound versioned episode refs (db:episode:<id>:<owner>:<version>).",
+      },
+      liveExchange: {
+        type: "object",
+        additionalProperties: false,
+        description: "File the current exchange before sleep. The host fills conversation, generation and execution from the session identity.",
+        properties: {
+          conversation: { type: "string", minLength: 1 },
+          generation: { type: "integer", minimum: 0 },
+          execution: { type: "string", minLength: 1 },
+        },
+      },
+      source: {
+        type: "object",
+        additionalProperties: false,
+        required: ["filename", "content"],
+        properties: {
+          filename: { type: "string", minLength: 1 },
+          content: { type: "string", minLength: 1 },
+          citation: { type: "string", minLength: 1 },
+        },
+      },
+      summary: { type: "string", minLength: 1, maxLength: 300 },
+    },
+  },
+};
+
 export const SHARED_TOOL_DEFINITIONS: readonly SharedToolDefinition[] = [
+
   MEMORY_RECALL_TOOL,
   MEMORY_STORE_TOOL,
   MEMORY_CORRECT_TOOL,
   SECRET_FIND_TOOL,
+  WIKI_DECLARE_TOOL,
+  WIKI_READ_TOOL,
+  WIKI_SEARCH_TOOL,
+  WIKI_WRITE_TOOL,
 ];
 
 function isMainOrigin(identity: ExecutionIdentity): boolean {
@@ -223,6 +352,10 @@ export async function handleMemoryRecallTool(
   const profile: OwnedRecallProfile = requestedProfile ?? "recall_normal";
   const limit = boundedLimit(input, 50);
   if (limit === null) return error("validation_error", "limit must be an integer between 1 and 50");
+  const wikiTopic = input["wikiTopic"] === undefined ? undefined : stringField(input, "wikiTopic", 200);
+  if (input["wikiTopic"] !== undefined && wikiTopic === null) {
+    return error("validation_error", "wikiTopic must be a non-empty string within 200 chars");
+  }
   const bound = OWNED_PROFILE_BOUNDS[profile];
   try {
     const packet = await context.client.privateMemory.recall({
@@ -235,6 +368,7 @@ export async function handleMemoryRecallTool(
         keywords,
         ...(text !== null && text !== undefined ? { text } : {}),
       },
+      ...(wikiTopic !== null && wikiTopic !== undefined ? { wikiTopic } : {}),
       ...(limit !== undefined
         ? { capacity: { maxItems: Math.min(limit, bound.maxItems) } }
         : {}),
@@ -384,6 +518,199 @@ export async function handleMemoryCorrectTool(
   } catch (err) {
     return error("unavailable", err instanceof Error ? err.message : String(err));
   }
+}
+
+function wikiIdentity(identity: ExecutionIdentity): WikiIdentity {
+  return {
+    principal: identity.principalId,
+    ...(identity.origin !== undefined ? { origin: identity.origin } : {}),
+    ...(identity.host !== undefined ? { host: identity.host } : {}),
+    ...(identity.conversationId !== undefined ? { conversation: identity.conversationId } : {}),
+    ...(identity.executionId !== undefined ? { execution: identity.executionId } : {}),
+    ...(identity.generation !== undefined ? { generation: identity.generation } : {}),
+  };
+}
+
+export async function handleWikiDeclareTool(
+  input: Record<string, unknown>,
+  context: SharedToolContext,
+): Promise<SharedToolResult<WikiDeclareResult>> {
+  const title = stringField(input, "title", 120);
+  if (title === null) return error("validation_error", "title must be a non-empty string within 120 chars");
+  const profile = input["profile"] === undefined ? undefined : stringField(input, "profile", 400);
+  if (input["profile"] !== undefined && profile === null) {
+    return error("validation_error", "profile must be a non-empty string within 400 chars");
+  }
+  try {
+    const result = await context.client.wiki.declare({
+      identity: wikiIdentity(context.identity),
+      title,
+      ...(profile !== null && profile !== undefined ? { profile } : {}),
+    });
+    return { ok: true, result };
+  } catch (err) {
+    return error("unavailable", err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function handleWikiReadTool(
+  input: Record<string, unknown>,
+  context: SharedToolContext,
+): Promise<SharedToolResult<WikiReadResult>> {
+  const topic = stringField(input, "topic", 64);
+  if (topic === null) return error("validation_error", "topic must be a non-empty string within 64 chars");
+  const page = input["page"] === undefined ? undefined : stringField(input, "page", 200);
+  if (input["page"] !== undefined && page === null) return error("validation_error", "page must be within 200 chars");
+  try {
+    const result = await context.client.wiki.read({
+      identity: wikiIdentity(context.identity),
+      topic,
+      ...(page !== null && page !== undefined ? { page } : {}),
+    });
+    return { ok: true, result };
+  } catch (err) {
+    return error("unavailable", err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function handleWikiSearchTool(
+  input: Record<string, unknown>,
+  context: SharedToolContext,
+): Promise<SharedToolResult<WikiSearchResult>> {
+  const query = stringField(input, "query", 4096);
+  if (query === null) return error("validation_error", "query must be a non-empty string");
+  const topic = input["topic"] === undefined ? undefined : stringField(input, "topic", 64);
+  if (input["topic"] !== undefined && topic === null) return error("validation_error", "topic must be within 64 chars");
+  const limit = boundedLimit(input, 20);
+  if (limit === null) return error("validation_error", "limit must be an integer between 1 and 20");
+  try {
+    const result = await context.client.wiki.search({
+      identity: wikiIdentity(context.identity),
+      query,
+      ...(topic !== null && topic !== undefined ? { topic } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return { ok: true, result };
+  } catch (err) {
+    return error("unavailable", err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function handleWikiWriteTool(
+  input: Record<string, unknown>,
+  context: SharedToolContext,
+): Promise<SharedToolResult<WikiWriteResult>> {
+  const topic = stringField(input, "topic", 64);
+  if (topic === null) return error("validation_error", "topic must be a non-empty string within 64 chars");
+  const operationId = input["operationId"] === undefined ? undefined : stringField(input, "operationId", 128);
+  if (input["operationId"] !== undefined && operationId === null) return error("validation_error", "operationId is invalid");
+  const changes = arrayOfObjects(input["changes"], 20, (entry) => {
+    const page = stringField(entry, "page", 200);
+    const content = typeof entry["content"] === "string" ? entry["content"] : null;
+    if (page === null || content === null) return null;
+    const expectedVersion = entry["expectedVersion"] === undefined
+      ? undefined
+      : typeof entry["expectedVersion"] === "string" && entry["expectedVersion"].length === 64
+        ? entry["expectedVersion"]
+        : null;
+    if (expectedVersion === null) return null;
+    return { page, content, ...(expectedVersion !== undefined ? { expectedVersion } : {}) };
+  });
+  if (changes === null) return error("validation_error", "changes must be 1-20 page/content entries");
+  const removals = arrayOfObjects(input["removals"], 20, (entry) => {
+    const page = stringField(entry, "page", 200);
+    if (page === null) return null;
+    const expectedVersion = entry["expectedVersion"] === undefined
+      ? undefined
+      : typeof entry["expectedVersion"] === "string" && entry["expectedVersion"].length === 64
+        ? entry["expectedVersion"]
+        : null;
+    if (expectedVersion === null) return null;
+    return { page, ...(expectedVersion !== undefined ? { expectedVersion } : {}) };
+  });
+  if (removals === null) return error("validation_error", "removals must be objects with a page");
+  const episodeRefs = arrayOfStrings(input["episodeRefs"], 20);
+  if (episodeRefs === null) return error("validation_error", "episodeRefs must be 1-20 strings");
+  const source = recordOrNull(input["source"]);
+  if (input["source"] !== undefined && source === null) return error("validation_error", "source must be an object");
+  const sourceFilename = source === null || source === undefined ? null : stringField(source, "filename", 120);
+  const sourceContent = source === null || source === undefined ? null : (typeof source["content"] === "string" ? source["content"] : null);
+  if (source !== null && source !== undefined && (sourceFilename === null || sourceContent === null || sourceContent.length === 0)) {
+    return error("validation_error", "source requires filename and content");
+  }
+  const liveExchange = recordOrNull(input["liveExchange"]);
+  if (input["liveExchange"] !== undefined && liveExchange === null) return error("validation_error", "liveExchange must be an object");
+  const liveConversation = liveExchange === null || liveExchange === undefined
+    ? null
+    : (stringField(liveExchange, "conversation", 256) ?? context.identity.conversationId);
+  if (liveExchange !== null && liveExchange !== undefined && (liveConversation === null || liveConversation.trim() === "")) {
+    return error("validation_error", "liveExchange requires the current conversation identity");
+  }
+  const summary = input["summary"] === undefined ? undefined : stringField(input, "summary", 300);
+  if (input["summary"] !== undefined && summary === null) return error("validation_error", "summary must be within 300 chars");
+  try {
+    const result = await context.client.wiki.write({
+      identity: wikiIdentity(context.identity),
+      topic,
+      ...(operationId !== null && operationId !== undefined ? { operationId } : {}),
+      ...(changes.length > 0 ? { changes } : {}),
+      ...(removals.length > 0 ? { removals } : {}),
+      ...(episodeRefs.length > 0 ? { episodeRefs } : {}),
+      ...(source !== null && source !== undefined
+        ? { source: {
+            filename: sourceFilename!,
+            content: sourceContent!,
+            ...(typeof source["citation"] === "string" ? { citation: source["citation"] } : {}),
+          } }
+        : {}),
+      ...(liveExchange !== null && liveExchange !== undefined
+        ? { liveExchange: {
+            conversation: liveConversation!,
+            generation: typeof liveExchange["generation"] === "number" ? liveExchange["generation"] : (context.identity.generation ?? 0),
+            execution: typeof liveExchange["execution"] === "string" ? liveExchange["execution"] : context.identity.executionId,
+          } }
+        : {}),
+      ...(summary !== null && summary !== undefined ? { summary } : {}),
+    });
+    return { ok: true, result };
+  } catch (err) {
+    return error("unavailable", err instanceof Error ? err.message : String(err));
+  }
+}
+
+function arrayOfObjects<T>(
+  value: unknown,
+  max: number,
+  map: (entry: Record<string, unknown>) => T | null,
+): T[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > max) return null;
+  const out: T[] = [];
+  for (const entry of value) {
+    const record = recordOrNull(entry);
+    if (record === null) return null;
+    const mapped = map(record);
+    if (mapped === null) return null;
+    out.push(mapped);
+  }
+  return out;
+}
+
+function arrayOfStrings(value: unknown, max: number): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > max) return null;
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.trim() === "") return null;
+    out.push(entry.trim());
+  }
+  return out;
+}
+
+function recordOrNull(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
 export interface SecretHandleRef {

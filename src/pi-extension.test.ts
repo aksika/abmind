@@ -336,7 +336,7 @@ describe("createAbmindPiExtension", () => {
 
   it("registers the shared tools and refuses when memory is off", async () => {
     const { pi } = extension({ host: { session: () => ({ principalId: "owner", memory: false }) } });
-    expect(pi.tools.map(tool => tool.name).sort()).toEqual(["memory_correct", "memory_recall", "memory_store", "secret_find"]);
+    expect(pi.tools.map(tool => tool.name).sort()).toEqual(["memory_correct", "memory_recall", "memory_store", "secret_find", "wiki_declare", "wiki_read", "wiki_search", "wiki_write"]);
     const recall = pi.tools.find(tool => tool.name === "memory_recall")!;
     await expect(recall.execute("id", { keywords: ["x"] })).rejects.toThrow("unavailable");
   });

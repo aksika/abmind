@@ -30,6 +30,10 @@ import {
   handleMemoryStoreTool,
   handleMemoryCorrectTool,
   handleSecretFindTool,
+  handleWikiDeclareTool,
+  handleWikiReadTool,
+  handleWikiSearchTool,
+  handleWikiWriteTool,
   resolveSealedSecretHandle,
 } from "abmind";
 import type { AbmindClient, SecretHandleStore, SharedToolDefinition, SharedToolResult } from "abmind";
@@ -197,6 +201,16 @@ export function createMemoryTools(deps: ToolDeps): ToolDefinition[] {
           return JSON.stringify(unwrap(await handleMemoryCorrectTool(args, { client, identity })), null, 2);
         case "secret_find":
           return JSON.stringify(unwrap(await handleSecretFindTool(args, { client, identity }, deps.secretStore)), null, 2);
+        case "wiki_declare":
+          return JSON.stringify(unwrap(await handleWikiDeclareTool(args, { client, identity })), null, 2);
+        case "wiki_read": {
+          const read = unwrap(await handleWikiReadTool(args, { client, identity }));
+          return `[wiki ${read.topic}/${read.page} version ${read.version}]\n\n${read.content}${read.citations.length > 0 ? `\n\n[citations: ${read.citations.map((citation) => `${citation.ref}=${citation.status}`).join("; ")}]` : ""}`;
+        }
+        case "wiki_search":
+          return JSON.stringify(unwrap(await handleWikiSearchTool(args, { client, identity })), null, 2);
+        case "wiki_write":
+          return JSON.stringify(unwrap(await handleWikiWriteTool(args, { client, identity })), null, 2);
       }
     },
   }));

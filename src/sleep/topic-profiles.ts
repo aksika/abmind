@@ -106,9 +106,26 @@ const BUILTIN_SOURCE: TopicProfileSource = Object.freeze({
   snapshot: () => BUILTIN_PROFILES,
 });
 
-/** Built-in English profiles shared by stepped and basic/native sleep. */
-export function builtinTopicProfileSource(): TopicProfileSource {
-  return BUILTIN_SOURCE;
+/**
+ * Built-in English profiles shared by stepped and basic/native sleep, plus
+ * optional declared profiles (#1972). Invalid declarations are dropped before
+ * the labeler sees them: #1974 treats any malformed snapshot entry as a whole
+ * pass failure, so the source must filter rather than throw.
+ */
+export function builtinTopicProfileSource(declared: readonly TopicProfile[] = []): TopicProfileSource {
+  if (declared.length === 0) return BUILTIN_SOURCE;
+  const labels = new Set(BUILTIN_PROFILES.map((profile) => profile.label));
+  const combined: TopicProfile[] = [...BUILTIN_PROFILES];
+  for (const profile of declared) {
+    if (combined.length >= 64) break;
+    const label = profile.label.trim();
+    const description = profile.description.trim();
+    if (!label || !description || label === GENERAL_TOPIC || labels.has(label)) continue;
+    labels.add(label);
+    combined.push({ label, description: description.slice(0, MAX_TOPIC_TEXT_CHARS) });
+  }
+  const snapshot = Object.freeze(combined.map((profile) => Object.freeze(profile)));
+  return Object.freeze({ snapshot: () => snapshot });
 }
 
 const ATTACHMENT_ONLY =

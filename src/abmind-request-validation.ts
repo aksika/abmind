@@ -579,6 +579,119 @@ function validateRecallVectorRequest(payload: unknown): string | null {
 // #1885: the validator map replaces the old per-method switch. It is
 // exhaustive over AbmindMethod: adding or removing a registry method fails
 // compilation until its entry is added or removed here.
+function validateWikiIdentity(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "identity must be an object";
+  const p = value as Record<string, unknown>;
+  return payloadRequiredString(p, "principal");
+}
+
+function validateWikiDeclarePayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const identity = validateWikiIdentity(p.identity);
+  if (identity !== null) return identity;
+  if (payloadRequiredString(p, "title")) return payloadRequiredString(p, "title");
+  if (p.profile !== undefined && (typeof p.profile !== "string" || p.profile.length > 400)) {
+    return "profile must be a string within 400 chars";
+  }
+  return null;
+}
+
+function validateWikiReadPayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const identity = validateWikiIdentity(p.identity);
+  if (identity !== null) return identity;
+  if (payloadRequiredString(p, "topic")) return payloadRequiredString(p, "topic");
+  if (p.page !== undefined && (typeof p.page !== "string" || p.page.length > 200)) {
+    return "page must be a string within 200 chars";
+  }
+  return null;
+}
+
+function validateWikiSearchPayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const identity = validateWikiIdentity(p.identity);
+  if (identity !== null) return identity;
+  if (payloadRequiredString(p, "query")) return payloadRequiredString(p, "query");
+  if (p.topic !== undefined && typeof p.topic !== "string") return "topic must be a string";
+  if (p.limit !== undefined && (!Number.isSafeInteger(p.limit) || (p.limit as number) < 1 || (p.limit as number) > 20)) {
+    return "limit must be an integer between 1 and 20";
+  }
+  return null;
+}
+
+function validateWikiWritePayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const identity = validateWikiIdentity(p.identity);
+  if (identity !== null) return identity;
+  if (payloadRequiredString(p, "topic")) return payloadRequiredString(p, "topic");
+  if (p.operationId !== undefined && (typeof p.operationId !== "string" || p.operationId.length > 128)) {
+    return "operationId must be a string within 128 chars";
+  }
+  if (p.changes !== undefined && (!Array.isArray(p.changes) || (p.changes as unknown[]).length > 20)) {
+    return "changes must be an array of at most 20 entries";
+  }
+  for (const change of (p.changes as unknown[] | undefined) ?? []) {
+    if (typeof change !== "object" || change === null) return "each change must be an object";
+    const entry = change as Record<string, unknown>;
+    if (payloadRequiredString(entry, "page")) return payloadRequiredString(entry, "page");
+    if (typeof entry.content !== "string") return "change content must be a string";
+    if (entry.expectedVersion !== undefined && typeof entry.expectedVersion !== "string") {
+      return "expectedVersion must be a string";
+    }
+  }
+  if (p.removals !== undefined && (!Array.isArray(p.removals) || (p.removals as unknown[]).length > 20)) {
+    return "removals must be an array of at most 20 entries";
+  }
+  for (const removal of (p.removals as unknown[] | undefined) ?? []) {
+    if (typeof removal !== "object" || removal === null) return "each removal must be an object";
+    const entry = removal as Record<string, unknown>;
+    if (payloadRequiredString(entry, "page")) return payloadRequiredString(entry, "page");
+  }
+  if (p.episodeRefs !== undefined) {
+    if (!Array.isArray(p.episodeRefs) || (p.episodeRefs as unknown[]).some((ref) => typeof ref !== "string")) {
+      return "episodeRefs must be an array of strings";
+    }
+  }
+  if (p.source !== undefined) {
+    if (typeof p.source !== "object" || p.source === null) return "source must be an object";
+    const source = p.source as Record<string, unknown>;
+    if (payloadRequiredString(source, "filename")) return payloadRequiredString(source, "filename");
+    if (typeof source.content !== "string") return "source content must be a string";
+    if (source.citation !== undefined && typeof source.citation !== "string") return "source citation must be a string";
+  }
+  if (p.liveExchange !== undefined) {
+    if (typeof p.liveExchange !== "object" || p.liveExchange === null) return "liveExchange must be an object";
+    const live = p.liveExchange as Record<string, unknown>;
+    if (payloadRequiredString(live, "conversation")) return payloadRequiredString(live, "conversation");
+    if (live.generation !== undefined && (!Number.isSafeInteger(live.generation) || (live.generation as number) < 0)) {
+      return "liveExchange generation must be a non-negative integer";
+    }
+  }
+  if (p.summary !== undefined && (typeof p.summary !== "string" || p.summary.length > 300)) {
+    return "summary must be a string within 300 chars";
+  }
+  return null;
+}
+
+function validateWikiPendingPayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const identity = validateWikiIdentity(p.identity);
+  if (identity !== null) return identity;
+  if (p.operationId !== undefined && (typeof p.operationId !== "string" || p.operationId.length > 128)) {
+    return "operationId must be a string within 128 chars";
+  }
+  return null;
+}
+
+function validateWikiApprovePayload(payload: unknown): string | null {
+  const p = payload as Record<string, unknown>;
+  const identity = validateWikiIdentity(p.identity);
+  if (identity !== null) return identity;
+  if (payloadRequiredString(p, "operationId")) return payloadRequiredString(p, "operationId");
+  if (typeof p.approve !== "boolean") return "approve must be a boolean";
+  return null;
+}
+
 const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "system.negotiate": acceptAnyPayload,
   "system.health": acceptAnyPayload,
@@ -623,6 +736,12 @@ const METHOD_VALIDATORS: { [K in AbmindMethod]: PayloadValidator } = {
   "private.dreamQuestions.dismiss": validateDreamDismissPayload,
   "private.actions.list": validateActionsListPayload,
   "private.actions.dismiss": validateActionsDismissPayload,
+  "private.wikiDeclare": validateWikiDeclarePayload,
+  "private.wikiRead": validateWikiReadPayload,
+  "private.wikiSearch": validateWikiSearchPayload,
+  "private.wikiWrite": validateWikiWritePayload,
+  "private.wikiPending": validateWikiPendingPayload,
+  "private.wikiApprove": validateWikiApprovePayload,
   "sleep.start": acceptAnyPayload,
   "sleep.status": acceptAnyPayload,
   "sleep.resume": acceptAnyPayload,

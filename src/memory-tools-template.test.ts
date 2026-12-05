@@ -48,4 +48,13 @@ describe("shipped memory-tools guidance (#1977)", () => {
     expect(template).toContain("`memory_store`");
     expect(template).toMatch(/native memory tools/i);
   });
+
+  it("routes topic wikis through tools and the owner approval path", () => {
+    expect(template).toContain("`wiki_search`");
+    expect(template).toContain("`wiki_read`");
+    expect(template).toContain("`wiki_write`");
+    expect(template).toContain("abmind wiki approve");
+    expect(template).toContain("schema.md");
+    expect(template).toContain("Never claim staged bytes");
+  });
 });

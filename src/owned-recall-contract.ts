@@ -107,6 +107,8 @@ export interface OwnedRecallRequest {
   readonly rawTurn?: string;
   /** Normal/full anchor: verbatim explicit text and/or 1-50 keywords. */
   readonly query?: { readonly text?: string; readonly keywords?: readonly string[] };
+  /** #1972 separate wiki selector; never mixed with `filters.topic`. */
+  readonly wikiTopic?: string;
   readonly context?: readonly OwnedContextSnapshot[];
   readonly filters?: OwnedFilters;
   readonly capacity?: OwnedCapacity;
@@ -270,6 +272,12 @@ export function validateOwnedRecallRequest(request: unknown): string | null {
   }
   if (r.profile === "recall_fast" && r.continuation !== undefined) {
     return "continuation is only available for recall_normal/recall_full";
+  }
+  if (r.wikiTopic !== undefined) {
+    if (!isNonBlank(r.wikiTopic) || (r.wikiTopic as string).length > 200) {
+      return "wikiTopic must be a non-empty string of at most 200 characters";
+    }
+    if ((r.wikiTopic as string).includes("\u0000")) return "wikiTopic contains a control character";
   }
 
   if (r.context !== undefined) {

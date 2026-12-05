@@ -33,6 +33,11 @@ import type { DreamQuestionStatus, DreamQuestionWireProjection } from "./dream-q
 import type { MemoryActionProjection, MemoryActionState } from "./memory-action-store.js";
 import type { DoctorCheckResult, DoctorRepairAction, DoctorRepairResult } from "./abmind-protocol.js";
 import type { AbmindRouteSnapshotV1 } from "./remote/route-contract.js";
+import type {
+  WikiApproveInput, WikiDeclareInput, WikiDeclareResult, WikiPendingInput,
+  WikiPendingResult, WikiReadInput, WikiReadResult, WikiSearchInput,
+  WikiSearchResult, WikiWriteInput, WikiWriteResult,
+} from "./wiki/types.js";
 
 let idemCounter = 0;
 function idempotencyKeyFor(method: string, _payload: unknown): string {
@@ -94,6 +99,15 @@ export interface AbmindPrivateMemoryApi {
 }
 
 export type MergeResult = { merged: true; keptId: number; deletedId: number } | { merged: false; error: string };
+
+export interface AbmindWikiApi {
+  declare(input: WikiDeclareInput, idempotencyKey?: string): Promise<WikiDeclareResult>;
+  read(input: WikiReadInput): Promise<WikiReadResult>;
+  search(input: WikiSearchInput): Promise<WikiSearchResult>;
+  write(input: WikiWriteInput, idempotencyKey?: string): Promise<WikiWriteResult>;
+  pending(input: WikiPendingInput): Promise<WikiPendingResult>;
+  approve(input: WikiApproveInput, idempotencyKey?: string): Promise<WikiWriteResult>;
+}
 
 /**
  * #1659: typed protocol failure raised by AbmindClient for any non-ok
@@ -183,6 +197,7 @@ export class AbmindClient {
   readonly operator: AbmindOperatorApi;
   readonly sleep: AbmindSleepApi;
   readonly lifecycle: AbmindLifecycleApi;
+  readonly wiki: AbmindWikiApi;
 
   constructor(transport: AbmindTransport) {
     this.transport = transport;
@@ -250,6 +265,14 @@ export class AbmindClient {
       endSession: (p) => this.call("private.lifecycleEndSession", p),
       correct: (p, key) => this.call("private.lifecycleCorrect", p, key),
       react: (p, key) => this.call("private.lifecycleReact", p, key),
+    };
+    this.wiki = {
+      declare: (p, key) => this.call("private.wikiDeclare", p, key),
+      read: (p) => this.call("private.wikiRead", p),
+      search: (p) => this.call("private.wikiSearch", p),
+      write: (p, key) => this.call("private.wikiWrite", p, key),
+      pending: (p) => this.call("private.wikiPending", p),
+      approve: (p, key) => this.call("private.wikiApprove", p, key),
     };
     this.sleep = {
       start: (m, l, f, key) => this.call("sleep.start", { mode: m, level: l, fresh: f }, key),

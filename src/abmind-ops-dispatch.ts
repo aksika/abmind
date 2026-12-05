@@ -154,6 +154,10 @@ function resolveLifecycleWriter(
 // configuration. failOpen is false: programming errors surface as dispatch
 // failures, while invalid identity returns diagnostics-bearing results.
 
+function wikiAllowedFor(context: ServiceCallContext): boolean {
+  return context.authenticatedBy !== "signed_peer" || context.allowedMethods?.has("private.wikiRead") === true;
+}
+
 export function dispatchLifecycleStartSession(
   manager: MemoryManager,
   context: ServiceCallContext | undefined,
@@ -167,6 +171,7 @@ export function dispatchLifecycleStartSession(
     failOpen: false,
     sessionState,
     lastSleepRun: () => sleepCoordinator?.lastFinishedRun ?? null,
+    wikiAllowed: wikiAllowedFor(context),
   }).startSession(input);
 }
 
@@ -205,7 +210,13 @@ export function dispatchLifecycleCompleteTurn(
       ? { status: "failed", diagnostic: { operation: "lifecycleCompleteTurn", code: gate.code, message: gate.message } }
       : { status: "skipped", reason: "not_owner" }) as unknown as AbmindMethodMap["private.lifecycleCompleteTurn"]["output"];
   }
-  return new HostMemoryLifecycle(manager, { writerId: gate.writerId, failOpen: false, sessionState, onDurableCorrection }).completeTurn(input);
+  return new HostMemoryLifecycle(manager, {
+    writerId: gate.writerId,
+    failOpen: false,
+    sessionState,
+    onDurableCorrection,
+    wikiAllowed: wikiAllowedFor(context),
+  }).completeTurn(input);
 }
 
 export function dispatchLifecycleObserveTool(
