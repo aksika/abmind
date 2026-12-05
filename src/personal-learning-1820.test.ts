@@ -198,7 +198,7 @@ describe("topic indexing and ranking", () => {
 });
 
 describe("learning candidates", () => {
-  it("surfaces a new explicit-change claim among more than 500 older durables", () => {
+  it("nominates a direct store with an original change marker among more than 500 older durables", () => {
     const insert = db.prepare(
       `INSERT INTO long_term_memories
          (user_id, memory_type, content, authority, applicability_scope, valid_from, revision,
@@ -209,7 +209,9 @@ describe("learning candidates", () => {
     for (let index = 0; index < 520; index++) {
       insert.run(OWNER, `Old work claim ${index}`, 1000 + index, 1000 + index);
     }
-    const id = seed("The user no longer works at Acme and now works at Beta", { topic: "work" });
+    const id = seed("The user works at Beta", { topic: "work" });
+    db.prepare(`UPDATE long_term_memories SET authority = 'inference',
+      content_original = 'I no longer work at Acme and now work at Beta' WHERE id = ?`).run(id);
     const candidates = loadLearningCandidates(
       db,
       new SleepDataAccess(db, OWNER),

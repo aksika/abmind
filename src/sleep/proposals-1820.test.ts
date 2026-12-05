@@ -159,6 +159,15 @@ describe("#1820 learning proposals", () => {
     db.close();
   });
 
+  it("keeps the previous claim open when a direct-store nomination remains inference", async () => {
+    const db = baseDb();
+    db.prepare("UPDATE long_term_memories SET authority = 'inference' WHERE id = 40").run();
+    const result = await apply(db, makeSnapshot([30, 40]), `CHANGE old=30 new=40 evidence=msg=${USER_CHANGE}`);
+    expect(result.receipts[0]).toMatchObject({ disposition: "rejected", reason: "replacement must be an owner statement" });
+    expect(db.prepare("SELECT valid_to FROM long_term_memories WHERE id = 30").get()).toEqual({ valid_to: null });
+    db.close();
+  });
+
   it("invalidates only from shown owner evidence and retains the row", async () => {
     const db = baseDb();
     const snapshot = makeSnapshot([30]);

@@ -154,17 +154,17 @@ export function loadLearningCandidates(
     deliveredSection = "Delivered/cited candidates unavailable.";
   }
 
-  // Explicit owner changes: new owner statements with a marker paired to
-  // older same-type/same-topic claims.
+  // Direct stores can nominate a change. The proposal fence requires an
+  // owner-authoritative replacement before a nomination can close a claim.
   const changes: string[] = [];
   const changePairs: LearningCandidates["changePairs"] = [];
   try {
     const newRows = db.prepare(
-      `SELECT id, content, memory_type, topic, applicability_scope, created_at
+      `SELECT id, content, content_original, memory_type, topic, applicability_scope, created_at
        FROM long_term_memories WHERE user_id = ? AND ${ELIGIBLE}
-         AND created_at >= ? AND authority IN ('user_statement', 'confirmed_decision')
-       ORDER BY created_at DESC, id DESC`,
-    ).iterate(owner, lastRunTs) as Iterable<CandidateDurable>;
+         AND created_at >= ?
+       ORDER BY (authority IN ('user_statement', 'confirmed_decision')) DESC, created_at DESC, id DESC`,
+    ).iterate(owner, lastRunTs) as Iterable<CandidateDurable & { content_original: string | null }>;
     const lookupOlder = db.prepare(
       `SELECT id, content, memory_type, topic FROM long_term_memories
        WHERE user_id = ? AND ${ELIGIBLE} AND memory_type = ? AND topic IS ?
@@ -174,7 +174,9 @@ export function loadLearningCandidates(
     const pairs: Array<{ old: CandidateDurable; next: CandidateDurable }> = [];
     let changeClaims = 0;
     for (const next of newRows) {
-      if (!hasExplicitChangeMarker(next.content) || suppressed(db, owner, next.id)) continue;
+      const hasMarker = hasExplicitChangeMarker(next.content)
+        || (next.content_original !== null && hasExplicitChangeMarker(next.content_original));
+      if (!hasMarker || suppressed(db, owner, next.id)) continue;
       if (++changeClaims > 20) break;
       const candidates = (lookupOlder.all(owner, next.memory_type, next.topic, next.applicability_scope, next.created_at, next.id) as CandidateDurable[])
         .filter((old) => lexicalOverlap(old.content, next.content) > 0 || (old.topic !== null && old.topic === next.topic))
