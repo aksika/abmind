@@ -231,12 +231,26 @@ export function dispatchLifecycleEndSession(
 export function dispatchLifecycleCorrect(
   manager: MemoryManager,
   context: ServiceCallContext | undefined,
+  lifecycleOwners: ReadonlySet<string>,
   sessionState: HostSessionStateStore,
   input: CorrectMemoryInput,
 ): AbmindMethodMap["private.lifecycleCorrect"]["output"] {
   if (!context) throw new Error("Context required for lifecycle call");
+  const gate = resolveLifecycleWriter(
+    input.identity,
+    lifecycleOwners,
+    context.allowPrivateDelegation === true,
+  );
+  const executionId = input.identity.executionId?.trim() ?? "";
+  if (!gate.ok) {
+    return {
+      status: "rejected",
+      reason: gate.failed ? gate.message : "not_owner",
+      executionId,
+    };
+  }
   return new HostMemoryLifecycle(manager, {
-    writerId: context.principalId,
+    writerId: gate.writerId,
     failOpen: false,
     sessionState,
   }).correct(input);
@@ -559,7 +573,7 @@ export const OPS_HANDLERS: {
   "private.lifecycleCheckpoint": (deps, input) => dispatchLifecycleCheckpoint(deps.manager, deps.context, deps.lifecycleOwners, input),
   "private.lifecycleObserveTool": (deps, input) => dispatchLifecycleObserveTool(deps.manager, deps.context, deps.sessionState, input),
   "private.lifecycleEndSession": (deps, input) => dispatchLifecycleEndSession(deps.manager, deps.context, deps.sessionState, input),
-  "private.lifecycleCorrect": (deps, input) => dispatchLifecycleCorrect(deps.manager, deps.context, deps.sessionState, input),
+  "private.lifecycleCorrect": (deps, input) => dispatchLifecycleCorrect(deps.manager, deps.context, deps.lifecycleOwners, deps.sessionState, input),
   "private.lifecycleReact": (deps, input) => dispatchLifecycleReact(deps.manager, deps.context, input),
   "operational.submitDraft": (deps, input) => dispatchOperational(deps.operational!, "operational.submitDraft", input),
   "operational.listDrafts": (deps, input) => dispatchOperational(deps.operational!, "operational.listDrafts", input),

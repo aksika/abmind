@@ -139,10 +139,11 @@ export function loadActiveTrends(
     const rows = db.prepare(
       `SELECT id, topic FROM long_term_memories
        WHERE ${GENERAL_CONTEXT}
-         AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?))
+         AND ((created_at >= ? AND created_at <= ?) OR (last_recalled_at >= ? AND last_recalled_at <= ?)
+           OR ${RECALLED_IN_WINDOW})
          AND topic IS NOT NULL AND trim(topic) != '' AND emotion_tags IS NOT NULL AND trim(emotion_tags) != ''
        ORDER BY COALESCE(last_recalled_at, created_at) DESC LIMIT 500`,
-    ).all(owner, fromTs, toTs, fromTs, toTs) as Array<{ id: number; topic: string }>;
+    ).all(owner, fromTs, toTs, fromTs, toTs, fromTs, toTs) as Array<{ id: number; topic: string }>;
     const forgotten = forgetSuppression(db, owner);
     if (forgotten.all) return [];
     const counts = new Map<string, number>();

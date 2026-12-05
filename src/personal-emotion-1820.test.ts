@@ -16,6 +16,7 @@ import {
   buildEmotionalProfileSection,
   durableTrend,
   listFlashbackCandidates,
+  loadActiveTrends,
   loadSessionTone,
   pickEmotionalFlashback,
   regenerateEmotionalProfile,
@@ -77,6 +78,24 @@ describe("#1820 emotional context", () => {
     expect(tone?.tags).toContain("joy");
     expect(tone?.contexts.length).toBeLessThanOrEqual(2);
     expect(durableTrend(db, OWNER, "work")).toMatch(/rising|falling|volatile|stable/);
+  });
+
+  it("counts a recall inside the session window when a later recall is outside it", () => {
+    const now = Date.now();
+    const id = seed("work felt joyful", {
+      topic: "work", tags: ["joy"], emotion: 4, context: "shipped a release", createdAt: now - 10_000,
+    });
+    const second = seed("work felt hopeful", {
+      topic: "work", tags: ["hope"], emotion: 3, createdAt: now - 9_000,
+    });
+    for (const memoryId of [id, second]) {
+      db.prepare("UPDATE long_term_memories SET recall_timestamps = ? WHERE id = ?")
+        .run(JSON.stringify([now - 1000, now + 10_000]), memoryId);
+    }
+    const tone = loadSessionTone(db, OWNER, now - 5000, now + 1000);
+    expect(tone?.tags).toEqual(expect.arrayContaining(["joy", "hope"]));
+    expect(tone?.contexts).toEqual(["shipped a release"]);
+    expect(loadActiveTrends(db, OWNER, now - 5000, now + 1000).map((trend) => trend.topic)).toContain("work");
   });
 
   it("keeps scoped memories out of general emotional context", () => {
