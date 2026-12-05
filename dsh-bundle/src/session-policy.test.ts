@@ -69,8 +69,8 @@ describe("session classification", () => {
 
   it("hides memory tools by session class and the executor over a remote transport", () => {
     const policy = (record: { key: string }) => classifySession(session({}), config, im(record), new Set());
-    expect(memoryToolDenies(policy({ key: "im:dispatcher" }), false)).toEqual(["memory_recall", "memory_store", "secret_find", "secret_exec"]);
-    expect(memoryToolDenies(policy({ key: "task:1" }), false)).toEqual(["memory_store", "secret_find", "secret_exec"]);
+    expect(memoryToolDenies(policy({ key: "im:dispatcher" }), false)).toEqual(["memory_recall", "memory_store", "memory_correct", "secret_find", "secret_exec"]);
+    expect(memoryToolDenies(policy({ key: "task:1" }), false)).toEqual(["memory_store", "memory_correct", "secret_find", "secret_exec"]);
     const owner = classifySession(session({}), config, undefined, new Set());
     expect(memoryToolDenies(owner, false)).toEqual([]);
     expect(memoryToolDenies(owner, true)).toEqual(["secret_exec"]);

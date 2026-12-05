@@ -9,7 +9,15 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { PostToolDecision, ToolDefinition, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
+import type {
+  ParameterPropertySpec,
+  ParameterSchemaSpec,
+  PostToolDecision,
+  ToolDefinition,
+  ToolExecution,
+  ToolExecutionResult,
+  ValueSchemaSpec,
+} from "@deepseek-ai/dsh-tools";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ContentBlock, UserMessage } from "@deepseek-ai/dsh-llm";
 import type {} from "@deepseek-ai/dsh-shell";
@@ -98,25 +106,74 @@ const TEXT_OUTPUT = {
   render: (_args: unknown, value: string): ContentBlock[] => [{ type: "text", text: value }],
 } as const;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringEnum(value: unknown): readonly string[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
+}
+
+function numberEnum(value: unknown): readonly number[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "number" && Number.isFinite(entry))
+    ? value
+    : undefined;
+}
+
+/** Map one shared JSON-schema node to dsh's closed value-schema grammar. */
+function valueSchemaFromJson(property: Record<string, unknown>): ValueSchemaSpec {
+  const description = typeof property["description"] === "string"
+    ? { description: property["description"] }
+    : {};
+  switch (property["type"]) {
+    case "string": {
+      const values = stringEnum(property["enum"]);
+      return { type: "string", ...description, ...(values !== undefined ? { enum: values } : {}) };
+    }
+    case "integer": {
+      const values = numberEnum(property["enum"]);
+      return { type: "integer", ...description, ...(values !== undefined ? { enum: values } : {}) };
+    }
+    case "number": {
+      const values = numberEnum(property["enum"]);
+      return { type: "number", ...description, ...(values !== undefined ? { enum: values } : {}) };
+    }
+    case "boolean":
+      return { type: "boolean", ...description };
+    case "array": {
+      const items = property["items"];
+      return {
+        type: "array",
+        ...description,
+        ...(isRecord(items) ? { items: valueSchemaFromJson(items) } : {}),
+      };
+    }
+    case "object":
+      return {
+        type: "object",
+        ...description,
+        additionalProperties: property["additionalProperties"] !== false,
+      };
+    default:
+      throw new Error(`unsupported shared tool parameter type: ${String(property["type"])}`);
+  }
+}
+
 /**
  * Map a shared JSON-schema definition to dsh's parameter descriptor grammar.
  * The definitions stay the one source; this module owns no copy.
  */
-function parametersFromDefinition(definition: SharedToolDefinition): Record<string, unknown> {
+function parametersFromDefinition(definition: SharedToolDefinition): ParameterSchemaSpec {
   const schema = definition.inputSchema as {
     properties?: Record<string, Record<string, unknown>>;
     required?: readonly string[];
   };
   const required = new Set(schema.required ?? []);
-  const parameters: Record<string, unknown> = {};
+  const parameters: Record<string, ParameterPropertySpec> = {};
   for (const [name, property] of Object.entries(schema.properties ?? {})) {
     parameters[name] = {
-      type: property["type"],
-      ...(typeof property["description"] === "string" ? { description: property["description"] } : {}),
+      ...valueSchemaFromJson(property),
       ...(required.has(name) ? { required: true } : {}),
-      ...(Array.isArray(property["enum"]) ? { enum: property["enum"] } : {}),
-      ...(property["items"] !== undefined ? { items: property["items"] } : {}),
-      ...(property["type"] === "object" ? { additionalProperties: property["additionalProperties"] ?? true } : {}),
     };
   }
   return parameters;
