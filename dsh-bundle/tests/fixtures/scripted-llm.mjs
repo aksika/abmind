@@ -73,6 +73,29 @@ function toolNameOf(messages, callId) {
   return undefined;
 }
 
+/** A durable support ref as it appears in a recall packet line. */
+function supportRefIn(text) {
+  const match = /\(db:durable:([1-9]\d*):([^:()]+):([1-9]\d*)\)/u.exec(text ?? "");
+  return match === null ? undefined : `db:durable:${match[1]}:${match[2]}:${match[3]}`;
+}
+
+/** The newest placed recall block, if the turn got one. */
+function placedRecallRef(messages) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== "user") continue;
+    const text = textOf(message.content);
+    if (!text.startsWith("[MEMORY CONTEXT]")) continue;
+    const ref = supportRefIn(text);
+    if (ref !== undefined) return ref;
+  }
+  return undefined;
+}
+
+function replyWithSupport(text, ref) {
+  return textChunks(ref === undefined ? text : `${text} [SUPPORT: ${ref}]`);
+}
+
 class ScriptedAdapter extends LlmAdapter {
   providerInfo(provider) {
     return { id: provider, name: "Scripted" };
@@ -101,7 +124,7 @@ class ScriptedAdapter extends LlmAdapter {
     const last = messages[messages.length - 1];
     const tool = last?.role === "tool" ? { name: toolNameOf(messages, last.toolCallId), text: textOf(last.content) } : null;
     if (task.startsWith("E2E")) {
-      yield* await ownerTurn(task, tool, options.signal);
+      yield* await ownerTurn(task, tool, options.signal, messages);
       return;
     }
     if (task.includes("SUBAGENT_REPLY")) {
@@ -112,7 +135,7 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-async function ownerTurn(task, tool, signal) {
+async function ownerTurn(task, tool, signal, messages) {
   if (tool !== null) {
     if (tool.name === "secret_find") {
       const handle = JSON.parse(tool.text).secrets?.[0]?.handle;
@@ -121,12 +144,62 @@ async function ownerTurn(task, tool, signal) {
         secret_env: { ABMIND_SECRET_TOKEN: handle },
       });
     }
+    if (tool.name === "memory_recall" && task.includes("C2_RECALL_AFTER")) {
+      return replyWithSupport("The corrected harbor goal is to open the north pier ferry terminal by spring.", supportRefIn(tool.text));
+    }
+    if (tool.name === "memory_recall" && (task.includes("C2_CORRECT") || task.includes("C2_SCHEDULED"))) {
+      const ref = supportRefIn(tool.text);
+      if (ref === undefined) return textChunks("NO_REF");
+      const text = task.includes("C2_SCHEDULED")
+        ? "The owner's harbor goal is to open the east pier ferry terminal by spring."
+        : "The owner's harbor goal is to open the north pier ferry terminal by spring.";
+      return toolChunks("memory_correct", { ref, action: "correct", text });
+    }
+    if (tool.name === "memory_recall" && task.includes("C1_TOOL")) {
+      return replyWithSupport("The harbor goal is to open the north harbor ferry terminal by spring.", supportRefIn(tool.text));
+    }
+    if (tool.name === "memory_correct") return textChunks(`CORRECTION ${tool.text}`);
     return textChunks(`TOOL_DONE ${tool.name}`);
   }
   const wait = task.match(/WAIT:([a-z0-9-]+)/u);
   if (wait) await waitFor(wait[1], signal);
   if (task.includes("STORE_SEALED")) {
     return toolChunks("memory_store", { text: "e2e-sealed-value", memoryType: "secret", classification: 3, sealedLabel: "scheduled e2e" });
+  }
+  if (task.includes("C1_STORE_GOAL")) {
+    const goal = "The owner's harbor goal is to open the north harbor ferry terminal by spring.";
+    return toolChunks("memory_store", {
+      text: goal,
+      original: goal,
+      memoryType: "goal",
+      emotionScore: 3,
+      emotionTags: ["hope", "pride"],
+      emotionContext: "The owner sounded determined about the harbor project.",
+      confidence: 4,
+      topic: "harbor-project",
+      keywords: ["harbor", "ferry", "terminal", "spring", "north pier"],
+      importance: ["milestone"],
+    });
+  }
+  if (task.includes("C1_TOOL")) {
+    return toolChunks("memory_recall", {
+      keywords: ["harbor", "ferry", "terminal"],
+      text: "harbor project goal",
+      profile: "recall_normal",
+    });
+  }
+  if (task.includes("C2_CORRECT") || task.includes("C2_SCHEDULED") || task.includes("C2_RECALL_AFTER")) {
+    return toolChunks("memory_recall", {
+      keywords: ["harbor", "ferry", "goal"],
+      text: "harbor project goal",
+      profile: "recall_normal",
+    });
+  }
+  if (task.includes("C1_AUTO")) {
+    return replyWithSupport(
+      "The harbor goal is to open the north harbor ferry terminal by spring.",
+      placedRecallRef(messages),
+    );
   }
   if (task.includes("STORE_THIS")) {
     return toolChunks("memory_store", { text: "The owner keeps bees on the roof.", memoryType: "fact" });
