@@ -57,6 +57,44 @@ describe("backup/restore", () => {
     expect((db.prepare("SELECT COUNT(*) as c FROM long_term_memories").get() as any).c).toBe(2);
   });
 
+  it("round-trips #1820 usage and episode delivery fields", () => {
+    setPersonalState(db, "ready", { reason: "backup-learning" });
+    db.prepare(
+      `UPDATE long_term_memories SET recall_count = 4, last_recalled_at = 5000,
+         recall_timestamps = '[1000,2000,3000,4000,5000]', cited_count = 2,
+         rejected_count = 1, relevance_score = -3 WHERE id = 1`,
+    ).run();
+    db.prepare(
+      `INSERT INTO short_term_memories
+        (user_id, topic, start_ts, end_ts, session_ids, source_message_ids, grouping_hash,
+         evidence_excerpts, prominence, classification, encrypted, created_at, updated_at,
+         last_delivered_at, prominence_decayed_run_at)
+       VALUES ('user1', 'work', 10, 20, '[]', '[1]', 'hash-learning',
+               '[]', 0.85, 1, 0, 1000, 1000, 4500, 4000)`,
+    ).run();
+
+    const outPath = join(tmpDir, "learning.abm");
+    createBackup(db, memoryDir, "testpass123", outPath);
+    db.exec("DELETE FROM long_term_memories");
+    db.exec("DELETE FROM short_term_memories");
+    restoreBackup(db, memoryDir, "testpass123", outPath, "replace");
+
+    const durable = db.prepare(
+      "SELECT recall_count, last_recalled_at, recall_timestamps, cited_count, rejected_count, relevance_score FROM long_term_memories WHERE id = 1",
+    ).get() as {
+      recall_count: number; last_recalled_at: number; recall_timestamps: string;
+      cited_count: number; rejected_count: number; relevance_score: number;
+    };
+    expect(durable).toMatchObject({
+      recall_count: 4, last_recalled_at: 5000, cited_count: 2, rejected_count: 1, relevance_score: -3,
+    });
+    expect(JSON.parse(durable.recall_timestamps)).toEqual([1000, 2000, 3000, 4000, 5000]);
+    const episode = db.prepare(
+      "SELECT last_delivered_at, prominence_decayed_run_at, prominence FROM short_term_memories WHERE grouping_hash = 'hash-learning'",
+    ).get() as { last_delivered_at: number; prominence_decayed_run_at: number; prominence: number };
+    expect(episode).toMatchObject({ last_delivered_at: 4500, prominence_decayed_run_at: 4000, prominence: 0.85 });
+  });
+
   it("restore --merge skips duplicates", () => {
     const outPath = join(tmpDir, "test.abm");
     createBackup(db, memoryDir, "testpass123", outPath);

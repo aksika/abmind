@@ -18,8 +18,17 @@ import {
   storeSealedDurable,
   supersedeDurable,
   fillDurableMetadata,
+  fillDurableUsage,
   applyReactionToDurable,
   closeDurable,
+  linkDurableSupersession,
+  mergeDurables,
+  applyDurableGraphExtraction,
+  markDurableGraphExtracted,
+  recordDurableOutcome,
+  recordDurableDelivery,
+  recordDurableCitation,
+  applyRelevanceDelta,
   type DurableInput,
   type DurableGraphInput,
 } from "./personal-durable.js";
@@ -129,9 +138,65 @@ export class PrivateMemoryMutationStore {
     emoji: string;
     delta: number;
     tag: string;
+    countUsage?: boolean;
   }): { applied: boolean; reason?: string } {
     this.assertOwner(opts.userId);
     return applyReactionToDurable(this.db, opts);
+  }
+
+  recordPersonalDelivery(opts: { userId: string; memoryId: number; expectedRevision: number; at?: number }): { recorded: boolean } {
+    this.assertOwner(opts.userId);
+    return recordDurableDelivery(this.db, opts);
+  }
+
+  recordPersonalCitation(opts: { userId: string; memoryId: number; expectedRevision: number; at?: number }): { recorded: boolean } {
+    this.assertOwner(opts.userId);
+    return recordDurableCitation(this.db, opts);
+  }
+
+  fillPersonalDurableUsage(opts: {
+    userId: string;
+    memoryId: number;
+    usage: Parameters<typeof fillDurableUsage>[1]["usage"];
+  }): { updated: boolean; changed: string[] } {
+    this.assertOwner(opts.userId);
+    return fillDurableUsage(this.db, opts);
+  }
+
+  applyPersonalRelevance(opts: {
+    userId: string;
+    memoryId: number;
+    expectedRevision: number;
+    delta: 1 | -1;
+    at?: number;
+  }): { applied: boolean; reason?: string } {
+    this.assertOwner(opts.userId);
+    return applyRelevanceDelta(this.db, opts);
+  }
+
+  linkPersonalSupersession(opts: Parameters<typeof linkDurableSupersession>[1]): { linked: boolean } {
+    this.assertOwner(opts.userId);
+    return linkDurableSupersession(this.db, opts);
+  }
+
+  mergePersonalDurables(opts: Parameters<typeof mergeDurables>[1]): { merged: boolean } {
+    this.assertOwner(opts.userId);
+    return mergeDurables(this.db, opts);
+  }
+
+  applyPersonalGraphExtraction(opts: Parameters<typeof applyDurableGraphExtraction>[1]): { applied: boolean } {
+    this.assertOwner(opts.userId);
+    return applyDurableGraphExtraction(this.db, opts);
+  }
+
+  markPersonalGraphExtracted(opts: Parameters<typeof markDurableGraphExtracted>[1]): { marked: boolean } {
+    this.assertOwner(opts.userId);
+    return markDurableGraphExtracted(this.db, opts);
+  }
+
+  recordPersonalOutcome(opts: Parameters<typeof recordDurableOutcome>[1]): ReturnType<typeof recordDurableOutcome> {
+    this.assertOwner(opts.userId);
+    return recordDurableOutcome(this.db, opts);
   }
 
   closePersonalDurable(opts: {
@@ -140,6 +205,8 @@ export class PrivateMemoryMutationStore {
     expectedRevision?: number;
     validTo?: string;
     actorId: string;
+    supersededById?: number;
+    provenancePatch?: Record<string, unknown>;
   }): { closed: boolean; alreadyClosed: boolean } {
     this.assertOwner(opts.userId);
     return closeDurable(this.db, opts);

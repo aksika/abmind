@@ -9,6 +9,8 @@ import { renderMemory } from "./memory-renderer.js";
 import { localDateTime } from "./local-time.js";
 import { isPersonalReady } from "./personal-schema.js";
 import { isSuppressedByForget } from "./personal-forget.js";
+import { durableStrength } from "./personal-strength.js";
+import { listFlashbackCandidates, pickEmotionalFlashback } from "./personal-emotion.js";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -45,19 +47,20 @@ export function buildWakeUp(db: Database.Database | null, userId: string, maxCha
       // datasets carry no servable flashback (hydration refuses them before
       // this renderer runs); the legacy emotional-memory query is deleted.
       if (isPersonalReady(db)) {
-        const candidates = db.prepare(
-          `SELECT id, content, memory_type, created_at, emotion_score, emotion_tags, confidence,
-                  importance_flags, topic
-           FROM long_term_memories
-           WHERE user_id = ? AND classification < 3 AND superseded_by_id IS NULL
-             AND (valid_to IS NULL OR valid_to > date('now','localtime'))
-           ORDER BY RANDOM() LIMIT 3`,
-        ).all(userId) as Array<{
-          id: number; content: string; memory_type: string | null; created_at: number;
-          emotion_score: number | null; emotion_tags: string | null;
-          confidence: number | null; importance_flags: string | null; topic: string | null;
-        }>;
-        const hit = candidates.find((c) => !isSuppressedByForget(db, userId, { durableId: c.id }));
+        const candidates = listFlashbackCandidates(db, userId);
+        const eligible = candidates.filter((row) => {
+          try {
+            if (isSuppressedByForget(db, userId, { durableId: row.id })) return false;
+            if (durableStrength(row).fadeEligible) return false;
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        const weighted = pickEmotionalFlashback(eligible);
+        const hit = weighted
+          ?? eligible[Math.floor(Math.random() * Math.max(1, Math.min(3, eligible.length)))]
+          ?? null;
         if (hit) {
           flashbackSection = `[Flashback] ${renderMemory({
             content_en: hit.content,

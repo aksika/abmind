@@ -38,7 +38,7 @@ export type CompletionVerdict =
   | { status: "correct"; detail: string; unresolved: number[] }
   | { status: "unresolved"; detail: string };
 
-const VERB_RE = /^(PROPOSE_STORE|DECLINE|OBSERVE|KNOWLEDGE_ADD|KNOWLEDGE_REMOVE|KNOWLEDGE_UPDATE)\b/m;
+const VERB_RE = /^(PROPOSE_STORE|DECLINE|OBSERVE|CHANGE|INVALIDATE|MERGE|RELATE|RELEVANCE|OUTCOME|KNOWLEDGE_ADD|KNOWLEDGE_REMOVE|KNOWLEDGE_UPDATE)\b/m;
 
 /** Shown ids with no durable non-rejected disposition this round — bounded.
  *  Rejected/stale proposals never count as handled: the input remains open. */

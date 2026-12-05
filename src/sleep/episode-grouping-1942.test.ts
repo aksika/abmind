@@ -56,6 +56,18 @@ function episodes(db: Database.Database): Array<Record<string, unknown>> {
   return db.prepare("SELECT * FROM short_term_memories ORDER BY id").all() as Array<Record<string, unknown>>;
 }
 
+/** #1820: prominence and its delivery/decay markers are mutable per run. */
+function stableEpisodeFields(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const clone = { ...row };
+    delete clone["prominence"];
+    delete clone["last_delivered_at"];
+    delete clone["prominence_decayed_run_at"];
+    delete clone["updated_at"];
+    return clone;
+  });
+}
+
 function seedExchange(
   db: Database.Database,
   sessionId: string,
@@ -110,7 +122,7 @@ describe("#1942 A1/A9: stepped levels group; replay creates nothing", () => {
         setWatermark(db, 0);
         const replay = await runSleepCycle(baseOpts(env, { level, fresh: true }));
         expect(replay.status).toBe("completed");
-        expect(episodes(db)).toEqual(created);
+        expect(stableEpisodeFields(episodes(db))).toEqual(stableEpisodeFields(created));
         expect(replay.report).toMatch(/Grouping: 0 created, 0 replayed, 0 rejected/);
       } finally {
         env.cleanup();

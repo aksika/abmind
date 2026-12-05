@@ -174,6 +174,60 @@ function ensureDurableMetadataColumns(db: Database.Database): void {
   }
 }
 
+/**
+ * #1820: nullable usage/relevance columns and the episode delivery/decay
+ * markers. Appended as a new chain entry, never edited into an executed one;
+ * column existence keeps it idempotent. Existing durable projection documents
+ * are refreshed once so a topic populated by #1980 becomes lexical evidence.
+ */
+function ensureLearningColumns(db: Database.Database): void {
+  const add = (table: string, additions: ReadonlyArray<readonly [string, string]>): void => {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (columns.length === 0) return;
+    const present = new Set(columns.map((column) => column.name));
+    for (const [name, type] of additions) {
+      if (present.has(name)) continue;
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    }
+  };
+  add("long_term_memories", [
+    ["recall_count", "INTEGER"],
+    ["last_recalled_at", "INTEGER"],
+    ["recall_timestamps", "TEXT"],
+    ["cited_count", "INTEGER"],
+    ["rejected_count", "INTEGER"],
+    ["relevance_score", "INTEGER"],
+  ]);
+  add("short_term_memories", [
+    ["last_delivered_at", "INTEGER"],
+    ["prominence_decayed_run_at", "INTEGER"],
+  ]);
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'recall_documents'").get()) {
+    try {
+      const rows = db.prepare(
+        `SELECT d.id AS doc_id, d.keywords, ltm.topic
+         FROM recall_documents d
+         JOIN long_term_memories ltm ON ltm.id = d.record_id AND ltm.user_id = d.owner
+         WHERE d.layer = 'durable' AND ltm.topic IS NOT NULL AND trim(ltm.topic) != ''`,
+      ).all() as Array<{ doc_id: number; keywords: string; topic: string }>;
+      const update = db.prepare("UPDATE recall_documents SET keywords = ? WHERE id = ?");
+      for (const row of rows) {
+        let keywords: string[];
+        try {
+          const parsed: unknown = JSON.parse(row.keywords);
+          keywords = Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+        } catch {
+          keywords = row.keywords.split(",").map((v) => v.trim()).filter(Boolean);
+        }
+        if (keywords.includes(row.topic)) continue;
+        update.run(JSON.stringify([row.topic, ...keywords]), row.doc_id);
+      }
+    } catch {
+      // Derived surface repair never blocks boot; a later build indexes topics.
+    }
+  }
+}
+
 const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // #824: recall quality feedback columns
   (db) => {
@@ -455,6 +509,10 @@ const MIGRATIONS: Array<(db: Database.Database) => void> = [
   // backfill happens here. Idempotent column existence check.
   (db) => {
     ensureDurableMetadataColumns(db);
+  },
+  // #1820: usage feedback, relevance and episode delivery/decay markers.
+  (db) => {
+    ensureLearningColumns(db);
   },
 ];
 

@@ -69,10 +69,12 @@ import {
   KNOWLEDGE_FILES,
   boundKnowledgeSnapshot,
 } from "./proposals.js";
+import { loadLearningCandidates } from "./learning-candidates.js";
 import type { ProposalApplyContext, ProposalOp, ProposalSnapshot } from "./proposals.js";
 import { checkStepCompletion, checkPrerequisite } from "./completion-checks.js";
 import { DreamQuestionStore } from "../dream-question-store.js";
 import { isSuppressedByForget } from "../personal-forget.js";
+import { markDurableGraphExtracted } from "../personal-durable.js";
 import { MemoryActionStore } from "../memory-action-store.js";
 import { loadIdentityBlock } from "./identity-block.js";
 import { REVIEW_STEP_NAME, runReviewRepairStep } from "./step13.js";
@@ -365,6 +367,25 @@ async function runExtractMemoriesStep(ctx: StepUnitContext): Promise<StepUnitOut
       return { kind: "failed", durationS: durationS(Date.now() - startMs), failure, stopWhenEssential: true };
     }
     logInfo(TAG, `[SLEEP] ✓ ${stepName} (${((Date.now() - startMs) / 1000).toFixed(1)}s) — ${responses.join(" ").slice(0, 80)}`);
+    // #1820 B9: post-extraction wired profile regeneration. A failure leaves
+    // the previous section intact; it never fails the extraction step.
+    try {
+      const { regenerateEmotionalProfile } = await import("../personal-emotion.js");
+      const profile = regenerateEmotionalProfile(memDb, primaryUserId, memoryDir);
+      if (profile.updated) {
+        writeReceipts(memoryDir, [{
+          runId, step: "wired-post-extraction", principal: primaryUserId,
+          opId: `${runId}/wired-post-extraction/profile-section`, op: "profile_section_updated",
+          disposition: "accepted", knowledgeFile: "user_profile.md",
+          at: Date.now(),
+        }]);
+        logInfo(TAG, `[SLEEP] Emotional profile regenerated (${profile.topics} topics, ${profile.tags} tags)`);
+      } else if (profile.reason && profile.reason !== "unchanged" && profile.reason !== "no-emotion-data") {
+        logWarn(TAG, `[SLEEP] Emotional profile not regenerated: ${profile.reason}`);
+      }
+    } catch (err) {
+      logWarn(TAG, `[SLEEP] Emotional profile regeneration skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return { kind: "ok", durationS: durationS(Date.now() - startMs) };
   } catch (err) {
     if (isSleepModelFailure(err)) {
@@ -463,11 +484,40 @@ async function prepareContradiction(ctx: StepUnitContext): Promise<StepUnitOutco
       : "No asked questions with owner messages this run.";
     scratch.vars.IDENTITY_BLOCK = await loadIdentityBlock(primaryUserId);
 
+    // #1820: bounded learning candidates for relevance, outcomes, explicit
+    // changes, duplicates and legacy graph re-extraction.
+    const learning = loadLearningCandidates(
+      memDb,
+      sleepData,
+      primaryUserId,
+      ctx.lastSleepTs,
+      runStartedAt,
+      now(),
+    );
+    scratch.vars.LEARNING_DELIVERED = learning.deliveredSection;
+    scratch.vars.OWNER_WINDOW = learning.ownerWindowSection;
+    scratch.vars.LEARNING_CHANGES = learning.changeSection;
+    scratch.vars.LEARNING_MERGES = learning.mergeSection;
+    scratch.vars.LEARNING_GRAPH = learning.graphSection;
+    scratch.vars.LEARNING_OUTCOMES = learning.outcomeSection;
+    for (const id of learning.shownIds) {
+      const revisions = snapshotRevisions(memDb, primaryUserId, [id]);
+      const revision = revisions.get(id);
+      if (revision !== undefined) snapshot.shown.set(id, revision);
+    }
+    for (const row of learning.graphRows) {
+      snapshot.graphCandidates.set(row.id, { revision: row.revision, content: row.content, evidence: row.evidence });
+    }
+    for (const message of learning.sourceMessages) {
+      snapshot.sources.set(message.id, message.content.slice(0, 200));
+    }
+
     // #1937: evidence is eligible durables created or revised by the current
     // run's settlement (run window plus receipt-returned ids below).
     const newRows = sleepData.getContradictionEvidence(primaryUserId, runStartedAt);
-    if (newRows.length === 0 && snapshot.questions.size === 0) {
-      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — no new durable knowledge and no asked questions`);
+    const hasLearning = learning.shownIds.length > 0;
+    if (newRows.length === 0 && snapshot.questions.size === 0 && !hasLearning) {
+      logInfo(TAG, `[SLEEP] ⏭ ${stepName} — no new durable knowledge, asked questions or learning candidates`);
       scratch.vars.NEW_EXTRACTIONS = "No new durable knowledge this run.";
       scratch.vars.CONTRADICTION_CANDIDATES = "No existing durables with overlapping content found.";
       return { kind: "skipped" };
@@ -858,11 +908,49 @@ async function finishGcNoise(ctx: StepUnitContext, response: string): Promise<{ 
   return null;
 }
 
-async function finishContradiction(_ctx: StepUnitContext, _response: string): Promise<{ failure: SleepFailure; stopWhenEssential: boolean } | null> {
+async function finishContradiction(ctx: StepUnitContext, _response: string): Promise<{ failure: SleepFailure; stopWhenEssential: boolean } | null> {
   // #1965: QUESTION_CORRECT / QUESTION_CLOSE are applied by the fenced
   // proposal boundary before this hook and receipts are persisted there.
   // ASK candidates are authorized in settlement from the retained response.
-  return null;
+  // #1820: every shown legacy graph row settles exactly once, including a
+  // row that produced no accepted RELATE. A failed marker leaves the step
+  // unresolved so resume retries it.
+  const graphRows = ctx.scratch.proposal?.graphCandidates;
+  if (!graphRows || graphRows.size === 0) return null;
+  const memDb = getMemoryDb(ctx.memory);
+  if (!memDb) {
+    return { failure: toBoundedFailure("service_failed", "memory database unavailable for graph settlement"), stopWhenEssential: false };
+  }
+  const receipts: WriteReceipt[] = [];
+  try {
+    for (const [id, row] of graphRows) {
+      const marked = markDurableGraphExtracted(memDb, {
+        userId: ctx.primaryUserId,
+        memoryId: id,
+        expectedRevision: row.revision,
+        at: ctx.now(),
+      });
+      receipts.push({
+        runId: ctx.runId,
+        step: ctx.stepName,
+        principal: ctx.primaryUserId,
+        opId: `${ctx.runId}/${ctx.stepName}/relate-settle-${id}-${row.revision}`,
+        op: "relate",
+        disposition: marked.marked ? "accepted" : "declined",
+        reason: marked.marked ? "graph extraction settled for this run" : "row changed or became ineligible before settlement",
+        memoryId: id,
+        at: ctx.now(),
+      });
+    }
+    writeReceipts(ctx.memoryDir, receipts);
+    ctx.scratch.proposalReceipts = [...ctx.scratch.proposalReceipts, ...receipts];
+    return null;
+  } catch (err) {
+    return {
+      failure: toBoundedFailure("service_failed", `graph settlement failed: ${err instanceof Error ? err.message : String(err)}`),
+      stopWhenEssential: false,
+    };
+  }
 }
 
 // ── Shared prompt dispatch ───────────────────────────────────────────────────

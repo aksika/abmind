@@ -1,5 +1,4 @@
-import { getAbmindEnv } from "./env-schema.js";
-import { writeFileSync, existsSync, statSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, statSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { MemoryConfig } from "./memory-config.js";
@@ -9,54 +8,13 @@ import type { MemoryManager } from "./memory-manager.js";
 import type { SleepDataAccess } from "./sleep-data-access.js";
 import { logError, logInfo, logWarn } from "./mem-logger.js";
 import { readGcMarks, writeGcMarks, type GcMarks } from "./sleep/gc-codec.js";
-import { writeReceipts } from "./sleep/receipts.js";
-import { hashKnowledgeBytes } from "./sleep/proposals.js";
 
 const TAG = "maintenance";
-
-/** #1859: best-effort durable receipts for deterministic pre-sleep writes.
- *  A persistence failure is logged, never fatal to housekeeping — unlike
- *  proposal steps, settlement does not gate on wired-task receipts. */
-function emitDeterministicReceipts(
-  memoryDir: string,
-  runId: string,
-  step: string,
-  principal: string,
-  entries: Array<{ opId: string; op: string; disposition: "accepted"; memoryId?: number; knowledgeFile?: string; knowledgeVersion?: string }>,
-): void {
-  try {
-    writeReceipts(memoryDir, entries.map((e) => ({ runId, step, principal, ...e, at: Date.now() })));
-  } catch (err) {
-    logWarn(TAG, `[PRE-SLEEP] deterministic receipt write failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
 
 export type PreSleepResults = {
   purged: number; deduped: number; embedded: number; anomaliesFixed: number;
   walOk: boolean; ftsOk: boolean; sleepFilesDeleted: number; profileSectionRemoved: boolean;
 };
-
-/** #1937 D3: remove the generated "Emotional Patterns (auto-generated)"
- *  section (heading through the line before the next heading). Returns null
- *  when the section is absent. The junction is normalized to exactly one blank
- *  line when content follows; every other byte of the file is preserved. */
-function stripGeneratedEmotionalProfile(content: string): string | null {
-  const lines = content.split("\n");
-  const startHeading = lines.findIndex((line) => line.trim() === "## Emotional Patterns (auto-generated)");
-  if (startHeading < 0) return null;
-  let end = lines.length;
-  for (let i = startHeading + 1; i < lines.length; i++) {
-    if (/^##\s/.test(lines[i]!)) { end = i; break; }
-  }
-  // Absorb the section's own surrounding blank lines, then keep exactly one
-  // separator when content follows. Nothing outside this span is rewritten.
-  let start = startHeading;
-  while (start > 0 && lines[start - 1]!.trim() === "") start--;
-  while (end < lines.length && lines[end]!.trim() === "") end++;
-  const tail = lines.slice(end);
-  if (tail.length === 0) return lines.slice(0, start).join("\n");
-  return [...lines.slice(0, start), "", ...tail].join("\n");
-}
 
 /** Handles disk budget, backup pruning, auto-compact, and forget operations. */
 export class MaintenanceService {
@@ -161,30 +119,9 @@ export class MaintenanceService {
       }
     } catch (err) { logWarn(TAG, `[PRE-SLEEP] sleep cleanup: ${err instanceof Error ? err.message : String(err)}`); }
 
-    // 8. #1937 D3: one-time removal of the generated emotional-profile
-    // section from user_profile.md. Durables carry no emotion data so the
-    // section has no source; later runs never write it. Idempotent: the
-    // section's exact line span is spliced out and every other byte is kept.
-    try {
-      const profilePath = join(memoryDir, "core", "user_profile.md");
-      if (existsSync(profilePath)) {
-        const content = readFileSync(profilePath, "utf-8");
-        const stripped = stripGeneratedEmotionalProfile(content);
-        if (stripped !== null && stripped !== content) {
-          writeFileSync(profilePath, stripped, "utf-8");
-          r.profileSectionRemoved = true;
-          logInfo(TAG, `[PRE-SLEEP] Removed generated emotional-profile section from user_profile.md`);
-          if (receipts) {
-            const version = hashKnowledgeBytes(stripped).slice(0, 12);
-            emitDeterministicReceipts(memoryDir, receipts.runId, "wired-pre-tasks", primaryUserId, [{
-              opId: `${receipts.runId}/wired-pre-tasks/profile-section-removed`,
-              op: "profile_section_removed", disposition: "accepted" as const,
-              knowledgeFile: "user_profile.md", knowledgeVersion: version,
-            }]);
-          }
-        }
-      }
-    } catch (err) { logWarn(TAG, `[PRE-SLEEP] emotional profile removal: ${err instanceof Error ? err.message : String(err)}`); }
+    // 8. #1820: the generated emotional-profile section is no longer removed
+    // before sleep. It is regenerated after extraction, so a failed or
+    // interrupted run leaves the previous section available.
 
     // Prune working dirs older than 7 days
     try {

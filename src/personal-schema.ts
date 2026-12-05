@@ -42,6 +42,8 @@ export const PERSONAL_SCHEMA_SQL = `
     encrypted INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
+    last_delivered_at INTEGER,
+    prominence_decayed_run_at INTEGER,
     UNIQUE(user_id, grouping_hash)
   );
   CREATE INDEX IF NOT EXISTS idx_stm_owner_time ON short_term_memories(user_id, start_ts);
@@ -79,7 +81,13 @@ export const PERSONAL_SCHEMA_SQL = `
     keywords TEXT,
     created_by TEXT,
     edited_by TEXT,
-    edited_at INTEGER
+    edited_at INTEGER,
+    recall_count INTEGER,
+    last_recalled_at INTEGER,
+    recall_timestamps TEXT,
+    cited_count INTEGER,
+    rejected_count INTEGER,
+    relevance_score INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_ltm_owner_type ON long_term_memories(user_id, memory_type);
   CREATE INDEX IF NOT EXISTS idx_ltm_owner_current ON long_term_memories(user_id, superseded_by_id);

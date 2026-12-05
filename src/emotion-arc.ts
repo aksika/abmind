@@ -4,6 +4,7 @@
  */
 
 import type { EmotionTag } from "./emotion-utils.js";
+import { decodeStringList } from "./personal-metadata.js";
 
 export type ArcDirection = "rising" | "falling" | "volatile" | "stable";
 
@@ -34,7 +35,7 @@ export function buildArc(memories: ReadonlyArray<{ emotion_tags: string; created
   const valences: number[] = [];
 
   for (const m of memories) {
-    const tags = m.emotion_tags.split(",").map(t => t.trim()).filter(Boolean) as EmotionTag[];
+    const tags = decodeStringList(m.emotion_tags) as EmotionTag[];
     for (const t of tags) if (!allTags.includes(t)) allTags.push(t);
     const avg = tags.length > 0 ? tags.reduce((s, t) => s + tagValence(t), 0) / tags.length : 0;
     valences.push(avg);

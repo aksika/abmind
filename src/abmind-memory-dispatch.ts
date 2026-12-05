@@ -89,6 +89,7 @@ export async function dispatchPrivateRecall(
   manager: MemoryManager,
   params: Parameters<MemoryManager["recall"]>[0],
   context?: { principalId?: string; allowPrivateDelegation?: boolean },
+  sessionState?: import("./host-integration/session-state.js").HostSessionStateStore,
 ): Promise<Awaited<ReturnType<MemoryManager["recall"]>>> {
   // #1928 M4 — the wire carries the owned-v1 request; the owner core plans,
   // searches, selects and renders. Payload identity must match the
@@ -100,6 +101,16 @@ export async function dispatchPrivateRecall(
       ? { transportPrincipal: context.principalId }
       : {}),
   });
+  const db = getMemoryDb(manager);
+  if (db && sessionState) {
+    const { recordPacketDeliveries } = await import("./personal-usage.js");
+    recordPacketDeliveries(db, sessionState, {
+      principalId: params.identity.principal,
+      ...(params.identity.host !== undefined ? { host: params.identity.host } : {}),
+      ...(params.identity.conversation !== undefined ? { conversationId: params.identity.conversation } : {}),
+      ...(params.identity.execution !== undefined ? { executionId: params.identity.execution } : {}),
+    }, packet);
+  }
   logDebug("recall", `exit: ${packet.status} items=${packet.items.length} packet=${packet.packetId}`);
   return packet;
 }
@@ -486,7 +497,7 @@ export const MEMORY_HANDLERS: {
     input: AbmindMethodMap[K]["input"],
   ) => Promise<AbmindMethodMap[K]["output"]> | AbmindMethodMap[K]["output"];
 } = {
-  "private.recall": (deps, input) => dispatchPrivateRecall(deps.manager, input, deps.context),
+  "private.recall": (deps, input) => dispatchPrivateRecall(deps.manager, input, deps.context, deps.sessionState),
   "private.instantStore": (deps, input) => dispatchPrivateInstantStore(deps.manager, deps.context, input),
   "private.edit": (deps, input) => dispatchPrivateEdit(deps.manager, deps.context, input),
   "private.reclassify": (deps, input) => dispatchPrivateReclassify(deps.manager, deps.context, input),

@@ -261,26 +261,24 @@ describe("#1937 A6: REM OBSERVE output settles durably", () => {
   });
 });
 
-describe("#1937 A8: emotional-profile section removal", () => {
-  it("removes exactly the generated section and keeps every other byte, once", async () => {
+describe("#1820 B9: emotional-profile section is preserved, not removed", () => {
+  it("keeps the previous generated section when regeneration has no new source data", async () => {
     const env = await setupTestEnv({ seedMessages: 3 });
     try {
       const coreDir = join(env.memoryDir, "core");
       mkdirSync(coreDir, { recursive: true });
       const before = "# User Profile\n\n- Name: Test User\n\n\n- Spaced paragraph kept verbatim\n\n## Emotional Patterns (auto-generated)\n\n- **work**: 80% positive. Top: joy(5)\n- **health**: 60% positive. Top: hope(2)\n\n## Notes\n\n- keeps notes here\n\n\n- trailing spaced block\n";
-      const expected = "# User Profile\n\n- Name: Test User\n\n\n- Spaced paragraph kept verbatim\n\n## Notes\n\n- keeps notes here\n\n\n- trailing spaced block\n";
       writeFileSync(join(coreDir, "user_profile.md"), before, "utf-8");
       defaultCannedResponses(env);
       const result = await runSleepCycle(baseOpts(env));
       expect(result.status).toBe("completed");
       const { readFileSync } = await import("node:fs");
       const after = readFileSync(join(coreDir, "user_profile.md"), "utf-8");
-      expect(after).toBe(expected);
-      // Second run never rewrites it (whatever its status — the first run
-      // consumed the messages, so a no_work return is also valid).
+      expect(after).toBe(before);
+      // A later run must not remove it either.
       const second = await runSleepCycle(baseOpts(env, { fresh: true }));
       expect(["completed", "no_work"]).toContain(second.status);
-      expect(readFileSync(join(coreDir, "user_profile.md"), "utf-8")).toBe(after);
+      expect(readFileSync(join(coreDir, "user_profile.md"), "utf-8")).toBe(before);
     } finally { env.cleanup(); }
   });
 });

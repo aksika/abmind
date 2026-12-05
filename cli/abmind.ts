@@ -120,7 +120,7 @@ const DISPATCH: readonly Entry[] = [
   { name: "sleep-state",     file: "abmind-sleep-state.js",   help: "Show sleep candidates (JSON)" },
   { name: "sleep-report",    file: "abmind-sleep-report.js",  help: "Generate dream report" },
   { name: "operational",     file: "abmind-operational.js",   help: "Operational memory: draft, recall, promote, reject, revise, retire, history" },
-  { name: "personal",        file: "abmind-personal.js",      help: "Personal lifecycle: status, inspect, explain, recall, belief, correct, scope, forget" },
+  { name: "personal",        file: "abmind-personal.js",      help: "Personal lifecycle: status, inspect, explain, recall, belief, correct, scope, forget, forget-candidates" },
   { name: "questions",       file: "abmind-questions.js",     help: "List or dismiss the owner's Dreamy questions" },
   { name: "actions",         file: "abmind-actions.js",       help: "List or dismiss the owner's open-loop actions" },
   { name: "service",         file: "abmind-service.js",       help: "DEPRECATED — use 'abmind start|stop|restart'" },

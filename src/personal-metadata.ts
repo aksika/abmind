@@ -163,6 +163,8 @@ export interface DurableMetadataRow {
   readonly confidence?: number | null;
   readonly importance_flags?: string | null;
   readonly topic?: string | null;
+  /** #1820: read-time arc direction for a topic, when available. */
+  readonly trend?: string | null;
 }
 
 /**
@@ -187,5 +189,7 @@ export function renderDurableMetadataPrefix(row: DurableMetadataRow): string {
   if (importance.length > 0) parts.push(`importance ${importance.join(", ")}`);
   const topic = row.topic?.trim();
   if (topic && topic !== "general") parts.push(`topic ${topic}`);
+  const trend = row.trend?.trim();
+  if (trend) parts.push(`trend ${trend}`);
   return parts.length > 0 ? `${parts.join(" · ")} — ` : "";
 }

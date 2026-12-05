@@ -228,6 +228,18 @@ export async function runSleepCycle(options: SleepRunOptions): Promise<SleepRunR
     const wiredResults = await runWiredPreTasks(sleepData, memoryConfig.memoryDir, memory, primaryUserId, { runId });
     logInfo(TAG, `[SLEEP] Wired: ${formatWiredResults(wiredResults)}`);
 
+    // #1820 B3: episodes not delivered since the preceding run lose
+    // prominence once per interval. The persisted marker keys the cutoff, so
+    // a resumed run never applies the factor twice.
+    try {
+      const { decayUndeliveredEpisodeProminence } = await import("../personal-episodes.js");
+      const cutoff = snapshot.lastSleepTimestamp ?? startedAt;
+      const decayed = decayUndeliveredEpisodeProminence(sleepData.getDb(), primaryUserId, cutoff);
+      if (decayed > 0) logInfo(TAG, `[SLEEP] Decayed prominence for ${decayed} undelivered episode(s)`);
+    } catch (err) {
+      logWarn(TAG, `[SLEEP] episode prominence decay skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
     const vars = buildSleepVars(snapshot);
     vars.WIRED_RESULTS = formatWiredResults(wiredResults);
 

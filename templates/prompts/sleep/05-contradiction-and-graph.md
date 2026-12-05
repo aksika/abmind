@@ -1,11 +1,11 @@
-# Clarification Questions and Owner Answers
+# Clarification Questions, Learning and Owner Answers
 
 Speakers: ${IDENTITY_BLOCK}
 
 Review today's new durable knowledge against existing eligible durables. This
-step may correct memory ONLY from the owner's own answers to a question this
-memory system asked. Conflicting durable claims otherwise coexist unresolved by
-design (#1930) — never invalidate, edit, or link anything without an answer.
+step may change memory ONLY from the owner's own shown messages. Conflicting
+durable claims otherwise coexist unresolved by design (#1930) — never
+invalidate, edit, link or merge anything without shown owner evidence.
 
 ## Asked questions and the owner's messages after them
 
@@ -18,6 +18,30 @@ ${NEW_EXTRACTIONS}
 ## Existing durables with overlapping content (for comparison)
 
 ${CONTRADICTION_CANDIDATES}
+
+## Delivered or cited since the preceding run
+
+${LEARNING_DELIVERED}
+
+## Owner conversation this run
+
+${OWNER_WINDOW}
+
+## Possible explicit owner changes
+
+${LEARNING_CHANGES}
+
+## Possible duplicate claims
+
+${LEARNING_MERGES}
+
+## Converted durables awaiting graph extraction
+
+${LEARNING_GRAPH}
+
+## Goal, decision and lesson outcome candidates
+
+${LEARNING_OUTCOMES}
 
 ---
 
@@ -64,3 +88,59 @@ ASK old_id=<id of the EXISTING durable> new_id=<id of the NEW durable> question=
 The `question` must be a single JSON-encoded string (quoted, with inner quotes escaped): one short direct user-facing sentence (20-300 characters) ending in `?`, addressed to the user, about ONLY those two facts. Do NOT include memory ids, internal details, or anything that reads like system output.
 
 Emit at most three `ASK` lines. If you have no question: output `NO_QUESTIONS`
+
+## Task 3: Explicit owner change
+
+A change line needs a shown owner message that explicitly replaces the old
+claim in its applicable scope. Only use a `change-candidate` pair, and only
+when the owner message actually says the old claim is no longer true.
+
+```
+CHANGE old=<old id> new=<new id> evidence=msg=<shown owner message id>
+```
+- Both ids must be shown. Same type, topic and scope only.
+- Do not use CHANGE for an independent conflicting statement; ask a question instead.
+
+## Task 4: Disproved memory
+
+Close a shown memory only when a shown owner message proves it wrong.
+
+```
+INVALIDATE memory=<shown id> evidence=msg=<shown owner message id> reason=<short reason>
+```
+
+## Task 5: Duplicate merge
+
+Use only a shown `merge-candidate` pair with equivalent claims.
+
+```
+MERGE keep=<shown id> drop=<shown id> evidence=msg=<shown owner message id>
+```
+- At most ten merges in this run. Never merge different authority, scope or claim semantics.
+
+## Task 6: Graph extraction
+
+For each shown converted durable, extract only entities and relations that
+appear in its content or evidence. Use the existing relation vocabulary.
+
+```
+RELATE memory=<shown id> entities="<entity1;entity2>" relations="<a>|<relation>|<b>;<a>|<relation>|<b>"
+```
+- Emit at most one RELATE per memory. Emit nothing for a row you cannot extract; it is still settled.
+- Empty or unsupported values are dropped; do not invent endpoints.
+
+## Task 7: Relevance and outcomes
+
+Use only shown owner messages as evidence. Assistant text, tool output, recall
+counts, citations, reactions and summaries are never verification.
+
+```
+RELEVANCE memory=<shown id> delta=+1|-1 evidence=msg=<shown owner message id>
+OUTCOME memory=<shown id> result=success|failure evidence=msg=<shown owner message id> text=<one-line outcome>
+```
+- RELEVANCE: one update per memory per run; use only when the shown owner message clearly confirms (`+1`) or rejects (`-1`) the memory.
+- OUTCOME: only for a shown goal, decision or lesson whose real result the owner reports. At most ten outcomes per run and one per target/evidence pair.
+- A success/failure outcome records a separate event; a lesson confidence moves one step. A goal closes; a decision only records the outcome.
+- A failure never closes a lesson or decision.
+
+If you have no question and no learning action: output `NO_QUESTIONS`.

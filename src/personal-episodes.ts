@@ -49,6 +49,8 @@ export type EpisodeRow = {
   prev_episode_id: number | null;
   next_episode_id: number | null;
   classification: number;
+  last_delivered_at?: number | null;
+  prominence_decayed_run_at?: number | null;
 };
 
 /** Stable grouping hash: owner + ordered source ids + topic + span. */
@@ -180,6 +182,56 @@ export function listEpisodes(
     userId,
     opts?.limit ?? 50,
   ) as EpisodeRow[];
+}
+
+/**
+ * #1820 B3: record one episode delivery. The latest delivery clock drives
+ * prominence decay eligibility; content and grouping are untouched.
+ */
+export function recordEpisodeDelivery(db: Database.Database, userId: string, episodeId: number, at = Date.now()): void {
+  db.prepare(
+    `UPDATE short_term_memories
+       SET last_delivered_at = MAX(COALESCE(last_delivered_at, 0), ?), updated_at = ?
+     WHERE id = ? AND user_id = ?`,
+  ).run(at, at, episodeId, userId);
+}
+
+/**
+ * #1820 B3: decay episodes not delivered since `cutoff`. The decayed marker
+ * is keyed to the interval cutoff, so a resumed run cannot apply the factor
+ * twice. A delivery racing the update wins through the delivery predicate.
+ */
+export function decayUndeliveredEpisodeProminence(
+  db: Database.Database,
+  userId: string,
+  cutoff: number,
+  factor = 0.95,
+  at = Date.now(),
+): number {
+  const rows = db.prepare(
+    `SELECT id, prominence FROM short_term_memories
+     WHERE user_id = ? AND prominence > 0
+       AND (last_delivered_at IS NULL OR last_delivered_at < ?)
+       AND (prominence_decayed_run_at IS NULL OR prominence_decayed_run_at < ?)
+     ORDER BY id ASC LIMIT 1000`,
+  ).all(userId, cutoff, cutoff) as Array<{ id: number; prominence: number }>;
+  if (rows.length === 0) return 0;
+  const update = db.prepare(
+    `UPDATE short_term_memories
+       SET prominence = ?, prominence_decayed_run_at = ?, updated_at = ?
+     WHERE id = ? AND user_id = ? AND prominence > 0
+       AND (last_delivered_at IS NULL OR last_delivered_at < ?)
+       AND (prominence_decayed_run_at IS NULL OR prominence_decayed_run_at < ?)`,
+  );
+  let updated = 0;
+  db.transaction(() => {
+    for (const row of rows) {
+      const next = Math.max(0, Math.min(1, row.prominence * factor));
+      const info = update.run(next, cutoff, at, row.id, userId, cutoff, cutoff);
+      if (info.changes === 1) updated++;
+    }
+  })();
+  return updated;
 }
 
 /**

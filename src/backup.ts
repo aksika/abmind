@@ -341,7 +341,7 @@ export function createBackup(db: Database.Database, memoryDir: string, passphras
   // #1925: generic memory actions. Refs restore after their parent actions.
   const memoryActions = safeAll("memory_actions");
   const memoryActionRefs = safeAll("memory_action_refs");
-  const schemaVersion = 19; // current schema version (#1939 stage 3: legacy tables dropped from the shape)
+  const schemaVersion = 20; // current schema version (#1820 usage/relevance fields)
 
   // Export .md files (full mode: walk all subdirs except excluded)
   const mdFiles = opts?.dbOnly ? [] : collectFiles(memoryDir);
@@ -727,10 +727,10 @@ export function restoreBackup(db: Database.Database, memoryDir: string, passphra
         }
       };
       restoreTable("short_term_memories",
-        ["id","user_id","topic","start_ts","end_ts","session_ids","source_message_ids","grouping_hash","outcomes","unresolved","evidence_excerpts","prominence","prev_episode_id","next_episode_id","classification","encrypted","created_at","updated_at"],
+        ["id","user_id","topic","start_ts","end_ts","session_ids","source_message_ids","grouping_hash","outcomes","unresolved","evidence_excerpts","prominence","prev_episode_id","next_episode_id","classification","encrypted","created_at","updated_at","last_delivered_at","prominence_decayed_run_at"],
         data.tables.short_term_memories ?? []);
       restoreTable("long_term_memories",
-        ["id","user_id","memory_type","content","content_original","authority","applicability_scope","valid_from","valid_to","revision","supersedes_id","superseded_by_id","provenance","evidence","classification","encrypted","sealed_format_version","emotion_score","emotion_tags","emotion_context","confidence","importance_flags","topic","keywords","created_by","edited_by","edited_at","embedding","signature","semantic_revision","created_at","updated_at"],
+        ["id","user_id","memory_type","content","content_original","authority","applicability_scope","valid_from","valid_to","revision","supersedes_id","superseded_by_id","provenance","evidence","classification","encrypted","sealed_format_version","emotion_score","emotion_tags","emotion_context","confidence","importance_flags","topic","keywords","created_by","edited_by","edited_at","recall_count","last_recalled_at","recall_timestamps","cited_count","rejected_count","relevance_score","embedding","signature","semantic_revision","created_at","updated_at"],
         data.tables.long_term_memories ?? []);
       restoreTable("long_term_revisions",
         ["id","memory_id","user_id","revision","content","content_original","authority","applicability_scope","valid_from","valid_to","supersedes_id","provenance","evidence","classification","created_at"],

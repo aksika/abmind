@@ -38,6 +38,7 @@ import { joinCoreParts } from "../core-composition.js";
 import { redactSecrets } from "../redact-secrets.js";
 import { assertPrimaryMemoryOwner, assertSnapshotOwner, PrimaryIdentityError } from "../user-utils.js";
 import { reactionForEmoji } from "../personal-metadata.js";
+import { applyCompletionUsage, claimReactionUsage, recordPacketDeliveries } from "../personal-usage.js";
 
 function makeDiagnostic(operation: string, code: string, message: string): HostDiagnostic {
   return { operation, code, message };
@@ -359,6 +360,15 @@ export class HostMemoryLifecycle {
       const refresh = input.contextVersion !== undefined
         ? this.refreshFromVersion(identity, input.contextVersion)
         : this.refreshFor(identity);
+      const db = getMemoryDb(this.memory);
+      if (db) {
+        recordPacketDeliveries(db, this.options.sessionState, {
+          principalId: identity.principalId,
+          ...(identity.host ? { host: identity.host } : {}),
+          conversationId: identity.conversationId,
+          ...(identity.executionId ? { executionId: identity.executionId } : {}),
+        }, packet);
+      }
       return { packet, diagnostics: allDiags, ...(refresh !== undefined ? { refresh } : {}) };
     } catch (err) {
       return this.fail<PrepareTurnResult>("prepareTurn", err, {
@@ -519,6 +529,18 @@ export class HostMemoryLifecycle {
         };
       }
 
+      // #1820 B5: count only refs delivered to this execution and still
+      // current at write time. Counter failures never fail the completion.
+      const db = getMemoryDb(this.memory);
+      if (db) {
+        applyCompletionUsage(db, this.options.sessionState, {
+          principalId: identity.principalId,
+          ...(identity.host ? { host: identity.host } : {}),
+          conversationId: identity.conversationId,
+          executionId,
+        }, input.assistant?.content);
+      }
+
       return {
         status: "recorded",
         messageIds: [...captured.ids, ...(toolRowId !== null ? [toolRowId] : [])],
@@ -654,7 +676,7 @@ export class HostMemoryLifecycle {
         return { status: "ignored", applied: 0, ignored: input.supportRefs.length * input.emojis.length };
       }
       const store = this.memory.editor.getMutationStore();
-      for (const emoji of input.emojis.slice(0, 8)) {
+      for (const emoji of [...new Set(input.emojis)].slice(0, 8)) {
         const reaction = reactionForEmoji(emoji);
         for (const rawRef of input.supportRefs.slice(0, 20)) {
           const match = /^db:durable:([1-9]\d*):(.+):([1-9]\d*)$/.exec(rawRef);
@@ -662,13 +684,21 @@ export class HostMemoryLifecycle {
             ignored++;
             continue;
           }
+          const memoryId = Number(match[1]);
+          const countUsage = claimReactionUsage(this.options.sessionState, {
+            principalId: identity.principalId,
+            ...(identity.host ? { host: identity.host } : {}),
+            conversationId: identity.conversationId,
+            ...(identity.executionId ? { executionId: identity.executionId } : {}),
+          }, emoji, memoryId);
           const result = store.applyPersonalReaction({
             userId: identity.principalId,
-            memoryId: Number(match[1]),
+            memoryId,
             expectedRevision: Number(match[3]),
             emoji,
             delta: reaction.delta,
             tag: reaction.tag,
+            countUsage,
           });
           if (result.applied) applied++;
           else ignored++;

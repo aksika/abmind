@@ -27,6 +27,7 @@ const FLAGS: readonly FlagSpec[] = [
   { name: "id", type: "number" },
   { name: "profile", type: "string" },
   { name: "query", type: "string" },
+  { name: "topic", type: "string" },
   { name: "scope", type: "string" },
   { name: "as-of", type: "string" },
   { name: "durable-id", type: "number" },
@@ -76,7 +77,8 @@ await runCliRaw(import.meta.url, {
   abmind personal --action status [--user-id <owner>]
   abmind personal --action inspect --layer durable|episode|raw --id <id> [--user-id <owner>]
   abmind personal --action explain --profile recall_fast|recall_normal|recall_full --query "<q>" --layer durable|episode --id <id>
-  abmind personal --action recall --profile recall_fast|recall_normal|recall_full --query "<q>" [--limit N]
+  abmind personal --action recall --profile recall_fast|recall_normal|recall_full --query "<q>" [--limit N] [--topic <topic>]
+  abmind personal --action forget-candidates [--limit N] [--user-id <owner>]
   abmind personal --action belief --scope '{"scope":"general"}' [--as-of YYYY-MM-DD]
   abmind personal --action correct --durable-id <id> --expected-revision <n> [--content "<text>"] [--authority <class>] [--authority-basis "<why>"] [--scope '{...}'] --evidence-message-ids <a,b>
   abmind personal --action scope --durable-id <id> --expected-revision <n> --scope '{"scope":"work"}' --evidence-message-ids <a,b> [--content "<text>"]
@@ -139,6 +141,13 @@ await runCliRaw(import.meta.url, {
         return;
       }
       const owner = ownerOf(args as Record<string, unknown>);
+      if (action === "forget-candidates") {
+        const { listForgetCandidates } = await import("../src/personal-strength.js");
+        const limit = args["limit"] !== undefined ? Number(args["limit"]) : 50;
+        const candidates = listForgetCandidates(db, owner, Number.isFinite(limit) ? limit : 50);
+        console.log(JSON.stringify({ ok: true, result: { count: candidates.length, candidates } }));
+        return;
+      }
       if (action === "inspect") {
         const layer = String(args["layer"] ?? "") as "durable" | "episode" | "raw";
         const id = Number(args["id"]);
@@ -203,6 +212,7 @@ await runCliRaw(import.meta.url, {
           profile,
           identity: { principal: primaryOwner },
           ...(profile === "recall_fast" ? { rawTurn: query } : { query: { text: query } }),
+          ...(args["topic"] !== undefined ? { filters: { topic: String(args["topic"]) } } : {}),
           capacity: { maxItems: Math.min(OWNED_PROFILE_BOUNDS[profile].maxItems, Math.max(1, Math.floor(limit))) },
         });
         console.log(JSON.stringify({ ok: true, result: packet }));

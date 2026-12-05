@@ -8,15 +8,16 @@ import { runCliRaw } from "../src/cli-runner-raw.js";
 import { loadMemoryConfig } from "../src/memory-config.js";
 import { initializeDatabase } from "../src/memory-db.js";
 import { localDate } from "../src/local-time.js";
+import { listForgetCandidates } from "../src/personal-strength.js";
 
 await runCliRaw(import.meta.url, {
   name: "abmind-sleep-report",
   help: `Usage:
   abmind sleep-report
 
-Prints a markdown dream report: total current durables and the 20 most
-recent ones with revision. Relevance/recall counters retired with the
-legacy extracted_memories table (#1939 stage 3).`,
+Prints a markdown dream report: total current durables, forget candidates and
+the 20 most recent ones with revision. Relevance/recall counters are shown
+through the durable usage fields (#1820).`,
   flags: [],
   handler: () => {
     const config = loadMemoryConfig();
@@ -30,10 +31,15 @@ legacy extracted_memories table (#1939 stage 3).`,
       const stats = db.prepare(
         "SELECT COUNT(*) as total FROM long_term_memories WHERE superseded_by_id IS NULL",
       ).get() as { total: number };
+      const ownerRow = db.prepare(
+        "SELECT user_id FROM long_term_memories GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 1",
+      ).get() as { user_id: string } | undefined;
+      const forgetCandidates = ownerRow ? listForgetCandidates(db, ownerRow.user_id, 100).length : 0;
 
       console.log(`# Dream Report — ${today}\n`);
       console.log(`## Stats`);
-      console.log(`- Total durables: ${stats.total}\n`);
+      console.log(`- Total durables: ${stats.total}`);
+      console.log(`- Forget candidates: ${forgetCandidates}\n`);
       console.log(`## Recent Memories`);
       for (const m of recentMemories) {
         console.log(`- [#${m.id}] (${m.memory_type}, rev=${m.revision}) ${m.content.slice(0, 100)}`);

@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { PrivateMemoryMutationStore } from "../private-memory-mutation-store.js";
-import { MAX_GRAPH_ARG_CHARS } from "../recall-projection-build.js";
+import { MAX_GRAPH_ARG_CHARS, parseGraphEntities, parseGraphRelations, validateGraphProposal } from "../recall-projection-build.js";
 import type { SleepDataAccess } from "../sleep-data-access.js";
 import { isSuppressedByForget } from "../personal-forget.js";
 import { DreamQuestionStore } from "../dream-question-store.js";
@@ -60,6 +60,7 @@ export type ProposalOp =
   | "store" | "decline"
   | "score"
   | "observe"
+  | "change" | "invalidate" | "merge" | "relate" | "relevance" | "outcome"
   | "knowledge_add" | "knowledge_remove" | "knowledge_update"
   | "question_correct" | "question_close"
   | "loop_open" | "loop_eligible" | "loop_resolve" | "loop_dismiss" | "loop_supersede"
@@ -108,6 +109,8 @@ export interface ProposalSnapshot {
   loops: Map<string, SnapshotLoop>;
   /** #1925: shown durable ids with their authority (resolve gate). */
   durableAuthorities: Map<number, string>;
+  /** #1820: shown legacy rows eligible for graph re-extraction. */
+  graphCandidates: Map<number, { revision: number; content: string; evidence: string }>;
 }
 
 export function emptySnapshot(runId: string, step: string, principal: string, eligible: readonly ProposalOp[]): ProposalSnapshot {
@@ -116,7 +119,7 @@ export function emptySnapshot(runId: string, step: string, principal: string, el
     shown: new Map(), pairs: new Map(), currentRunNew: new Set(),
     sources: new Map(), workSources: new Set(), knowledge: new Map(), knowledgeUnavailable: new Map(),
     eligible: new Set(eligible), questions: new Map(),
-    loops: new Map(), durableAuthorities: new Map(),
+    loops: new Map(), durableAuthorities: new Map(), graphCandidates: new Map(),
   };
 }
 
@@ -126,6 +129,36 @@ export const MAX_PROPOSALS_PER_RESPONSE = 100;
 export const MAX_PROPOSE_TEXT_CHARS = 1000;
 export const MAX_REASON_CHARS = 200;
 export const MAX_KNOWLEDGE_ENTRY_CHARS = 2000;
+export const MAX_MERGES_PER_RUN = 10;
+export const MAX_RELEVANCE_PER_RUN = 30;
+export const MAX_OUTCOMES_PER_RUN = 10;
+
+const CHANGE_MARKERS: readonly RegExp[] = [
+  /\bno longer\b/i,
+  /\bnot anymore\b/i,
+  /\bswitched from\b/i,
+  /\bused to\b/i,
+  /\bchanged from\b/i,
+  /\bnow\b[^.]*\binstead\b/i,
+  /\bmár nem\b/i,
+  /\bnem\b[^.]*\btöbbé\b/i,
+  /\bkorábban\b/i,
+  /\bváltottam\b/i,
+  /\bhelyette\b/i,
+  /\bettől kezdve\b/i,
+];
+
+export function hasExplicitChangeMarker(text: string): boolean {
+  return CHANGE_MARKERS.some((pattern) => pattern.test(text));
+}
+
+export function parseSingleMessageRef(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const match = /^(?:msg[:=])?([1-9]\d*)$/u.exec(raw.trim());
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) ? id : null;
+}
 
 /** #1980: sleep-extraction types come from the one registry; observation is
  *  REM-only and never a PROPOSE_STORE type. */
@@ -156,7 +189,7 @@ export function boundKnowledgeSnapshot(content: string): string {
 export const STEP_PROPOSAL_OPS: Readonly<Record<string, readonly ProposalOp[]>> = {
   "extract-memories": ["store", "decline"],
   "score-memories": ["score"],
-  "contradiction-and-graph": ["question_correct", "question_close"],
+  "contradiction-and-graph": ["question_correct", "question_close", "change", "invalidate", "merge", "relate", "relevance", "outcome"],
   "retro-derive": ["knowledge_add", "knowledge_remove", "knowledge_update"],
   "rem-synthesis": ["observe"],
   "open-loops": ["loop_open", "loop_eligible", "loop_resolve", "loop_dismiss", "loop_supersede"],
@@ -243,7 +276,7 @@ export function readKnowledgeVersion(memoryDir: string, basename: string): { has
 
 // ── Line parsing ────────────────────────────────────────────────────────────
 
-const VERB_RE = /^(PROPOSE_STORE|DECLINE|SCORE_MEMORY|CONTRADICT|RELATION|PROMOTE|RETRO_INVALIDATE|TOPIC|MERGE_KEEP|EMOTION_CONTEXT|TRANSLATION_FIX|RELEVANCE|OBSERVE|KNOWLEDGE_ADD|KNOWLEDGE_REMOVE|KNOWLEDGE_UPDATE|QUESTION_CORRECT|QUESTION_CLOSE|LOOP_OPEN|LOOP_ELIGIBLE|LOOP_RESOLVE|LOOP_DISMISS|LOOP_SUPERSEDE)\b/;
+const VERB_RE = /^(PROPOSE_STORE|DECLINE|SCORE_MEMORY|CONTRADICT|RELATION|PROMOTE|RETRO_INVALIDATE|TOPIC|MERGE_KEEP|MERGE|EMOTION_CONTEXT|TRANSLATION_FIX|RELEVANCE|OUTCOME|CHANGE|INVALIDATE|RELATE|OBSERVE|KNOWLEDGE_ADD|KNOWLEDGE_REMOVE|KNOWLEDGE_UPDATE|QUESTION_CORRECT|QUESTION_CLOSE|LOOP_OPEN|LOOP_ELIGIBLE|LOOP_RESOLVE|LOOP_DISMISS|LOOP_SUPERSEDE)\b/;
 const ARG_RE = /([A-Za-z_][A-Za-z0-9_]*)=("(?:[^"\\]|\\.)*"|\S+)/g;
 
 function parseArgValue(raw: string): string | null {
@@ -429,6 +462,71 @@ function buildQuestionEvidence(
   }
   if (!hasUser) return { reason: "answer evidence needs at least one user message" };
   return { evidence };
+}
+
+/** #1820: one shown owner message as evidence. Non-user or unshown ids are
+ *  refused; the message must still exist and not be forget-suppressed. */
+function buildOwnerEvidence(
+  ctx: ProposalApplyContext,
+  messageId: number,
+): { evidence: Array<{ kind: string; ref: string; excerpt: string; classification: number }>; excerpt: string } | { reason: string } {
+  if (!ctx.snapshot.sources.has(messageId)) return { reason: `evidence ${messageId} was not shown` };
+  let row: { role: string; content: string } | undefined;
+  try {
+    row = ctx.db.prepare("SELECT role, content FROM messages WHERE id = ? AND user_id = ?")
+      .get(messageId, ctx.snapshot.principal) as { role: string; content: string } | undefined;
+  } catch {
+    return { reason: `evidence ${messageId} unreadable` };
+  }
+  if (!row) return { reason: `evidence ${messageId} not found for this owner` };
+  if (row.role !== "user") return { reason: `evidence ${messageId} is not an owner message` };
+  try {
+    if (isSuppressedByForget(ctx.db, ctx.snapshot.principal, { messageId })) {
+      return { reason: `evidence ${messageId} was forgotten` };
+    }
+  } catch {
+    return { reason: `evidence ${messageId} forget state unreadable` };
+  }
+  return {
+    evidence: [{
+      kind: "user_message",
+      ref: `messages:${messageId}`,
+      excerpt: row.content.slice(0, 500),
+      classification: 1,
+    }],
+    excerpt: row.content.slice(0, 500),
+  };
+}
+
+/** #1820: current shown durable row read for a write that must stay bound to
+ *  the exact displayed revision. */
+function currentShownDurable(
+  ctx: ProposalApplyContext,
+  memoryId: number,
+): { id: number; revision: number; content: string; memory_type: string; authority: string; applicability_scope: string; confidence: number | null; topic: string | null; keywords: string | null } | { reason: string } {
+  const expected = ctx.snapshot.shown.get(memoryId);
+  if (expected === undefined) return { reason: "durable was not shown" };
+  let row: { id: number; revision: number; content: string; memory_type: string; authority: string; applicability_scope: string; confidence: number | null; topic: string | null; keywords: string | null } | undefined;
+  try {
+    row = ctx.db.prepare(
+      `SELECT id, revision, content, memory_type, authority, applicability_scope, confidence, topic, keywords
+       FROM long_term_memories
+       WHERE id = ? AND user_id = ? AND superseded_by_id IS NULL AND classification <= 2
+         AND encrypted = 0 AND (valid_to IS NULL OR valid_to > date('now','localtime'))`,
+    ).get(memoryId, ctx.snapshot.principal) as typeof row;
+  } catch {
+    return { reason: "durable unreadable" };
+  }
+  if (!row) return { reason: "durable is no longer eligible" };
+  if (row.revision !== expected) return { reason: "durable changed since it was shown" };
+  try {
+    if (isSuppressedByForget(ctx.db, ctx.snapshot.principal, { durableId: memoryId })) {
+      return { reason: "durable was forgotten" };
+    }
+  } catch {
+    return { reason: "durable forget state unreadable" };
+  }
+  return row;
 }
 
 async function applyQuestionProposal(
@@ -765,6 +863,248 @@ interface LoopResponseState {
   transitioned: Set<string>;
 }
 
+/** #1820 per-run bounds persisted through accepted receipts and this
+ *  response's own accounting. */
+interface LearningResponseState {
+  relevanceUpdated: Set<number>;
+  relevanceCount: number;
+  outcomePairs: Set<string>;
+  outcomeCount: number;
+  mergeCount: number;
+  changeCount: number;
+}
+
+async function applyLearningProposal(
+  ctx: ProposalApplyContext,
+  op: "change" | "invalidate" | "merge" | "relate" | "relevance" | "outcome",
+  args: Map<string, string>,
+  state: LearningResponseState,
+): Promise<ApplyResult> {
+  const store = new PrivateMemoryMutationStore(ctx.db, ctx.sleepData.getOwnerSnapshot());
+  const needsEvidence = op === "change" || op === "invalidate" || op === "relevance" || op === "outcome";
+  const evidenceId = needsEvidence ? parseSingleMessageRef(args.get("evidence")) : null;
+  if (needsEvidence && evidenceId === null) {
+    return { disposition: "rejected", reason: "evidence must be one shown msg:<id>" };
+  }
+  const built = evidenceId === null ? null : buildOwnerEvidence(ctx, evidenceId);
+  if (built !== null && "reason" in built) {
+    return { disposition: "rejected", reason: built.reason };
+  }
+
+  if (op === "relevance") {
+    const memoryId = parseIntArg(args, "memory");
+    if (memoryId === null) return { disposition: "rejected", reason: "memory id missing" };
+    const deltaRaw = args.get("delta");
+    if (deltaRaw !== "+1" && deltaRaw !== "-1") return { disposition: "rejected", reason: "delta must be +1 or -1", memoryId };
+    if (state.relevanceUpdated.has(memoryId)) {
+      return { disposition: "rejected", reason: "memory already received a relevance update this run", memoryId };
+    }
+    if (state.relevanceCount >= MAX_RELEVANCE_PER_RUN) {
+      return { disposition: "declined", reason: `run relevance bound ${MAX_RELEVANCE_PER_RUN} reached`, memoryId };
+    }
+    const target = currentShownDurable(ctx, memoryId);
+    if ("reason" in target) return { disposition: "rejected", reason: target.reason, memoryId };
+    if (built === null || "reason" in built) return { disposition: "rejected", reason: "owner evidence missing", memoryId };
+    const result = store.applyPersonalRelevance({
+      userId: ctx.snapshot.principal,
+      memoryId,
+      expectedRevision: target.revision,
+      delta: deltaRaw === "+1" ? 1 : -1,
+    });
+    if (!result.applied) return { disposition: "rejected", reason: `relevance refused: ${result.reason ?? "unknown"}`, memoryId };
+    state.relevanceUpdated.add(memoryId);
+    state.relevanceCount++;
+    return { disposition: "accepted", reason: `relevance ${deltaRaw} from shown owner message`, evidence: `msg:${evidenceId}`, memoryId };
+  }
+
+  if (op === "outcome") {
+    const memoryId = parseIntArg(args, "memory");
+    if (memoryId === null) return { disposition: "rejected", reason: "memory id missing" };
+    const resultRaw = args.get("result");
+    if (resultRaw !== "success" && resultRaw !== "failure") {
+      return { disposition: "rejected", reason: "result must be success or failure", memoryId };
+    }
+    const text = boundedArg(args, "text", MAX_PROPOSE_TEXT_CHARS, true);
+    if (text === null || text === undefined) return { disposition: "rejected", reason: "text missing or over budget", memoryId };
+    if (text.includes("\n") || text.includes("\r")) return { disposition: "rejected", reason: "outcome text must be one line", memoryId };
+    const pair = `${memoryId}:${evidenceId}`;
+    if (state.outcomePairs.has(pair)) {
+      return { disposition: "rejected", reason: "target and evidence already produced an outcome", memoryId };
+    }
+    if (state.outcomeCount >= MAX_OUTCOMES_PER_RUN) {
+      return { disposition: "declined", reason: `run outcome bound ${MAX_OUTCOMES_PER_RUN} reached`, memoryId };
+    }
+    const target = currentShownDurable(ctx, memoryId);
+    if ("reason" in target) return { disposition: "rejected", reason: target.reason, memoryId };
+    if (target.memory_type !== "goal" && target.memory_type !== "decision" && target.memory_type !== "lesson") {
+      return { disposition: "rejected", reason: "outcome target must be a goal, decision or lesson", memoryId };
+    }
+    if (built === null || "reason" in built) return { disposition: "rejected", reason: "owner evidence missing", memoryId };
+    try {
+      const applied = store.recordPersonalOutcome({
+        userId: ctx.snapshot.principal,
+        targetId: memoryId,
+        expectedRevision: target.revision,
+        result: resultRaw,
+        text,
+        evidence: built.evidence,
+        actorId: `sleep:${ctx.snapshot.step}`,
+      });
+      state.outcomePairs.add(pair);
+      state.outcomeCount++;
+      return {
+        disposition: "accepted",
+        reason: `owner-reported ${resultRaw} outcome (${applied.applied})`,
+        evidence: `msg:${evidenceId}`,
+        memoryId,
+      };
+    } catch (err) {
+      return { disposition: "rejected", reason: `outcome refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, memoryId };
+    }
+  }
+
+  if (op === "relate") {
+    const memoryId = parseIntArg(args, "memory");
+    if (memoryId === null) return { disposition: "rejected", reason: "memory id missing" };
+    const graph = ctx.snapshot.graphCandidates.get(memoryId);
+    if (!graph) return { disposition: "rejected", reason: "memory was not shown for graph extraction", memoryId };
+    const expected = ctx.snapshot.shown.get(memoryId);
+    if (expected === undefined) return { disposition: "rejected", reason: "memory was not shown", memoryId };
+    const target = currentShownDurable(ctx, memoryId);
+    if ("reason" in target) return { disposition: "rejected", reason: target.reason, memoryId };
+    const entitiesRaw = boundedArg(args, "entities", MAX_GRAPH_ARG_CHARS, false);
+    const relationsRaw = boundedArg(args, "relations", MAX_GRAPH_ARG_CHARS, false);
+    if (entitiesRaw === null || relationsRaw === null) {
+      return { disposition: "rejected", reason: "graph arguments over budget", memoryId };
+    }
+    const validated = validateGraphProposal(
+      target.content,
+      [graph.evidence],
+      parseGraphEntities(entitiesRaw ?? "") ?? [],
+      parseGraphRelations(relationsRaw ?? "") ?? [],
+    );
+    if (validated.entities.length === 0 && validated.relations.length === 0) {
+      return { disposition: "declined", reason: "no validated graph entities or relations", memoryId };
+    }
+    const result = store.applyPersonalGraphExtraction({
+      userId: ctx.snapshot.principal,
+      memoryId,
+      expectedRevision: target.revision,
+      graph: { entities: [...validated.entities], relations: [...validated.relations] },
+      actorId: `sleep:${ctx.snapshot.step}`,
+    });
+    if (!result.applied) return { disposition: "rejected", reason: "graph extraction lost the row", memoryId };
+    return {
+      disposition: "accepted",
+      reason: `graph extraction (${validated.entities.length} entities, ${validated.relations.length} relations)`,
+      memoryId,
+    };
+  }
+
+  if (op === "merge") {
+    const keepId = parseIntArg(args, "keep");
+    const dropId = parseIntArg(args, "drop");
+    if (keepId === null || dropId === null || keepId === dropId) {
+      return { disposition: "rejected", reason: "keep and drop must be two shown memory ids" };
+    }
+    if (state.mergeCount >= MAX_MERGES_PER_RUN) {
+      return { disposition: "declined", reason: `run merge bound ${MAX_MERGES_PER_RUN} reached`, memoryId: keepId };
+    }
+    const keep = currentShownDurable(ctx, keepId);
+    const drop = currentShownDurable(ctx, dropId);
+    if ("reason" in keep) return { disposition: "rejected", reason: `keep: ${keep.reason}`, memoryId: keepId };
+    if ("reason" in drop) return { disposition: "rejected", reason: `drop: ${drop.reason}`, memoryId: dropId };
+    try {
+      store.mergePersonalDurables({
+        userId: ctx.snapshot.principal,
+        keepId,
+        dropId,
+        expectedKeepRevision: keep.revision,
+        expectedDropRevision: drop.revision,
+        actorId: `sleep:${ctx.snapshot.step}`,
+      });
+      state.mergeCount++;
+      return {
+        disposition: "accepted",
+        reason: "equivalent duplicate merged",
+        ...(evidenceId !== null ? { evidence: `msg:${evidenceId}` } : {}),
+        memoryId: keepId,
+      };
+    } catch (err) {
+      return { disposition: "rejected", reason: `merge refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, memoryId: keepId };
+    }
+  }
+
+  if (op === "invalidate") {
+    const memoryId = parseIntArg(args, "memory");
+    if (memoryId === null) return { disposition: "rejected", reason: "memory id missing" };
+    const reason = boundedArg(args, "reason", MAX_REASON_CHARS, true);
+    if (reason === null || reason === undefined) return { disposition: "rejected", reason: "reason missing or over budget", memoryId };
+    const target = currentShownDurable(ctx, memoryId);
+    if ("reason" in target) return { disposition: "rejected", reason: target.reason, memoryId };
+    if (built === null || "reason" in built) return { disposition: "rejected", reason: "owner evidence missing", memoryId };
+    try {
+      store.closePersonalDurable({
+        userId: ctx.snapshot.principal,
+        memoryId,
+        expectedRevision: target.revision,
+        actorId: `sleep:${ctx.snapshot.step}`,
+        provenancePatch: {
+          invalidation: {
+            reason,
+            evidence: built.evidence.map((entry) => ({ kind: entry.kind, ref: entry.ref, excerpt: entry.excerpt })),
+          },
+        },
+      });
+      return { disposition: "accepted", reason: "owner evidence disproved the claim", evidence: `msg:${evidenceId}`, memoryId };
+    } catch (err) {
+      return { disposition: "rejected", reason: `invalidate refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, memoryId };
+    }
+  }
+
+  // CHANGE: explicit owner replacement of the old claim in the same scope.
+  const oldId = parseIntArg(args, "old");
+  const newId = parseIntArg(args, "new");
+  if (oldId === null || newId === null || oldId === newId) {
+    return { disposition: "rejected", reason: "old and new must be two shown memory ids" };
+  }
+  if (built === null || "reason" in built) return { disposition: "rejected", reason: "owner evidence missing", memoryId: oldId };
+  if (!hasExplicitChangeMarker(built.excerpt)) {
+    return { disposition: "rejected", reason: "evidence does not declare an explicit change", memoryId: oldId };
+  }
+  const oldRow = currentShownDurable(ctx, oldId);
+  const newRow = currentShownDurable(ctx, newId);
+  if ("reason" in oldRow) return { disposition: "rejected", reason: `old: ${oldRow.reason}`, memoryId: oldId };
+  if ("reason" in newRow) return { disposition: "rejected", reason: `new: ${newRow.reason}`, memoryId: newId };
+  if (oldRow.memory_type !== newRow.memory_type) {
+    return { disposition: "rejected", reason: "change requires the same claim type", memoryId: oldId };
+  }
+  if ((oldRow.topic ?? null) !== (newRow.topic ?? null)) {
+    return { disposition: "rejected", reason: "change requires the same claim topic", memoryId: oldId };
+  }
+  if (oldRow.applicability_scope !== newRow.applicability_scope) {
+    return { disposition: "rejected", reason: "change cannot merge differently scoped claims", memoryId: oldId };
+  }
+  if (newRow.authority !== "user_statement" && newRow.authority !== "confirmed_decision") {
+    return { disposition: "rejected", reason: "replacement must be an owner statement", memoryId: newId };
+  }
+  try {
+    store.linkPersonalSupersession({
+      userId: ctx.snapshot.principal,
+      oldId,
+      newId,
+      expectedOldRevision: oldRow.revision,
+      expectedNewRevision: newRow.revision,
+      evidence: built.evidence,
+      actorId: `sleep:${ctx.snapshot.step}`,
+    });
+    state.changeCount++;
+    return { disposition: "accepted", reason: "explicit owner change linked", evidence: `msg:${evidenceId}`, memoryId: oldId };
+  } catch (err) {
+    return { disposition: "rejected", reason: `change refused: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, memoryId: oldId };
+  }
+}
+
 async function applyParsed(
   ctx: ProposalApplyContext,
   op: ProposalOp,
@@ -773,6 +1113,7 @@ async function applyParsed(
   opId: string,
   questionState: QuestionResponseState,
   loopState: LoopResponseState,
+  learningState: LearningResponseState,
 ): Promise<ApplyResult> {
   const { db, sleepData, snapshot } = ctx;
   if (!snapshot.eligible.has(op)) {
@@ -982,6 +1323,15 @@ async function applyParsed(
       return applyLoopProposal(ctx, op, args, loopState);
     }
 
+    case "change":
+    case "invalidate":
+    case "merge":
+    case "relate":
+    case "relevance":
+    case "outcome": {
+      return applyLearningProposal(ctx, op, args, learningState);
+    }
+
     case "overflow": {
       return { disposition: "rejected", reason: "unreachable" };
     }
@@ -1102,6 +1452,23 @@ export async function applyProposals(ctx: ProposalApplyContext, response: string
   const questionState: QuestionResponseState = { correctedMemories: new Map(), closed: new Set() };
   /** #1925: one transition per loop per response. */
   const loopState: LoopResponseState = { transitioned: new Set() };
+  /** #1820: per-run bounds carried from accepted receipts. */
+  const priorOutcomes = [...ctx.alreadyAccepted.values()].filter((receipt) => receipt.op === "outcome" && receipt.disposition === "accepted");
+  const priorRelevance = [...ctx.alreadyAccepted.values()].filter((receipt) => receipt.op === "relevance" && receipt.disposition === "accepted");
+  const priorMerges = [...ctx.alreadyAccepted.values()].filter((receipt) => receipt.op === "merge" && receipt.disposition === "accepted");
+  const learningState: LearningResponseState = {
+    relevanceUpdated: new Set(priorRelevance.map((receipt) => receipt.memoryId).filter((id): id is number => typeof id === "number")),
+    relevanceCount: priorRelevance.length,
+    outcomePairs: new Set(priorOutcomes.flatMap((receipt) => {
+      const message = /(?:^|,)\s*(?:msg:)?([1-9]\d*)\s*(?:,|$)/u.exec(receipt.evidence ?? "")?.[1];
+      return typeof receipt.memoryId === "number" && message !== undefined
+        ? [`${receipt.memoryId}:${Number(message)}`]
+        : [];
+    })),
+    outcomeCount: priorOutcomes.length,
+    mergeCount: priorMerges.length,
+    changeCount: 0,
+  };
   /** First outcome per opId within this response — a duplicate mirrors it
    *  instead of claiming an application that did not happen. */
   const seenResults = new Map<string, ApplyResult>();
@@ -1212,7 +1579,7 @@ export async function applyProposals(ctx: ProposalApplyContext, response: string
       pushReceipt(opId, op, { disposition: "rejected", reason: "malformed proposal line" });
       continue;
     }
-    const result = await applyParsed(ctx, op, parsed.args, body, opId, questionState, loopState);
+    const result = await applyParsed(ctx, op, parsed.args, body, opId, questionState, loopState, learningState);
     seenResults.set(opId, result);
     pushReceipt(opId, op, result);
   }
@@ -1232,6 +1599,12 @@ function verbToOp(verb: string): ProposalOp | null {
     case "PROPOSE_STORE": return "store";
     case "DECLINE": return "decline";
     case "SCORE_MEMORY": return "score";
+    case "CHANGE": return "change";
+    case "INVALIDATE": return "invalidate";
+    case "MERGE": return "merge";
+    case "RELATE": return "relate";
+    case "RELEVANCE": return "relevance";
+    case "OUTCOME": return "outcome";
     // #1937 D2/D4: deleted ops (CONTRADICT, RELATION, PROMOTE,
     // RETRO_INVALIDATE, TOPIC, MERGE_KEEP, EMOTION_CONTEXT, TRANSLATION_FIX,
     // RELEVANCE) map to null so a runtime response naming them rejects as

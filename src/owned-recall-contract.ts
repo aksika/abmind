@@ -79,6 +79,8 @@ export interface OwnedContextSnapshot {
 export interface OwnedFilters {
   readonly memoryType?: string;
   readonly scope?: string;
+  /** #1820: exact normalized claim topic; durable matches only. */
+  readonly topic?: string;
   readonly timeStart?: number;
   readonly timeEnd?: number;
   readonly classificationCeiling?: number;
@@ -284,7 +286,7 @@ export function validateOwnedRecallRequest(request: unknown): string | null {
       if (FORBIDDEN_FILTER_KEYS.has(key)) return `filters.${key} is not an owner contract field`;
     }
     const f = r.filters as Record<string, unknown>;
-    for (const field of ["memoryType", "scope"] as const) {
+    for (const field of ["memoryType", "scope", "topic"] as const) {
       if (f[field] !== undefined && !isNonBlank(f[field])) return `filters.${field} must be a non-empty string`;
     }
     for (const field of ["timeStart", "timeEnd"] as const) {

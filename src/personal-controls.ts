@@ -42,8 +42,7 @@ export function inspectPersonal(
       found: true,
       layer: "episode",
       owner: callerOwner,
-      record: { id: row.id, topic: row.topic, startTs: row.start_ts, endTs: row.end_ts, prominence: row.prominence },
-      evidence: (() => {
+      record: { id: row.id, topic: row.topic, startTs: row.start_ts, endTs: row.end_ts, prominence: row.prominence, lastDeliveredAt: row.last_delivered_at ?? null, prominenceDecayedRunAt: row.prominence_decayed_run_at ?? null },      evidence: (() => {
         try {
           return JSON.parse(row.evidence_excerpts);
         } catch {
@@ -81,6 +80,19 @@ export function inspectPersonal(
         createdBy: row.created_by,
         editedBy: row.edited_by,
         editedAt: row.edited_at,
+        recallCount: row.recall_count,
+        lastRecalledAt: row.last_recalled_at,
+        recallTimestamps: (() => {
+          try {
+            const parsed: unknown = JSON.parse(row.recall_timestamps ?? "[]");
+            return Array.isArray(parsed) ? parsed.filter((v): v is number => typeof v === "number") : [];
+          } catch {
+            return [];
+          }
+        })(),
+        citedCount: row.cited_count,
+        rejectedCount: row.rejected_count,
+        relevanceScore: row.relevance_score,
       },
       evidence: (() => {
         try {

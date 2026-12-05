@@ -372,6 +372,7 @@ type EligibleDurable = {
   id: number; revision: number; content: string; contentOriginal: string | null;
   authority: string; scope: string; classification: number; evidence: string;
   keywords: string;
+  topic: string | null;
 };
 
 type EligibleEpisode = {
@@ -382,11 +383,11 @@ function eligibleDurables(db: Database.Database, owner: string): EligibleDurable
   let rows: Array<{
     id: number; revision: number; content: string; content_original: string | null;
     authority: string; applicability_scope: string; classification: number; evidence: string;
-    keywords: string | null;
+    keywords: string | null; topic: string | null;
   }>;
   try {
     rows = db.prepare(
-      `SELECT id, revision, content, content_original, authority, applicability_scope, classification, evidence, keywords
+      `SELECT id, revision, content, content_original, authority, applicability_scope, classification, evidence, keywords, topic
        FROM long_term_memories WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0
          AND (valid_to IS NULL OR valid_to > date('now','localtime'))`,
     ).all(owner) as typeof rows;
@@ -405,6 +406,7 @@ function eligibleDurables(db: Database.Database, owner: string): EligibleDurable
       id: r.id, revision: r.revision, content: r.content, contentOriginal: r.content_original,
       authority: r.authority, scope: r.applicability_scope, classification: r.classification, evidence: r.evidence,
       keywords: r.keywords ?? "",
+      topic: r.topic,
     }));
 }
 
@@ -449,6 +451,19 @@ export function evidenceMessageIds(evidenceRaw: string): number[] {
   return ids;
 }
 
+function projectionKeywords(topic: string | null, raw: string): string {
+  let list: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) list = parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  } catch {
+    list = raw.split(",").map((v) => v.trim()).filter(Boolean);
+  }
+  const normalizedTopic = topic?.trim().toLowerCase();
+  if (normalizedTopic && !list.includes(normalizedTopic)) list.unshift(normalizedTopic);
+  return JSON.stringify(list);
+}
+
 function insertDurableDoc(db: Database.Database, owner: string, generation: number, row: EligibleDurable): void {
   const version = durableSourceVersion(row.revision);
   const safeText = row.content;
@@ -458,7 +473,7 @@ function insertDurableDoc(db: Database.Database, owner: string, generation: numb
      VALUES ('durable', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(layer, record_id, owner, source_version, generation) DO NOTHING`,
   ).run(
-    row.id, owner, version, generation, safeText, row.contentOriginal ?? "", row.keywords,
+    row.id, owner, version, generation, safeText, row.contentOriginal ?? "", projectionKeywords(row.topic, row.keywords),
     row.scope, row.authority, row.classification,
     JSON.stringify(evidenceMessageIds(row.evidence)),
     Buffer.from(generateSignature(safeText)),
@@ -797,11 +812,11 @@ export function indexDurableDocument(db: Database.Database, owner: string, durab
   let row: {
     revision: number; content: string; content_original: string | null;
     authority: string; applicability_scope: string; classification: number; evidence: string;
-    keywords: string | null;
+    keywords: string | null; topic: string | null;
   } | undefined;
   try {
     row = db.prepare(
-      `SELECT revision, content, content_original, authority, applicability_scope, classification, evidence, keywords
+      `SELECT revision, content, content_original, authority, applicability_scope, classification, evidence, keywords, topic
        FROM long_term_memories WHERE id = ? AND user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0
          AND (valid_to IS NULL OR valid_to > date('now','localtime'))`,
     ).get(durableId, owner) as typeof row;
@@ -823,7 +838,7 @@ export function indexDurableDocument(db: Database.Database, owner: string, durab
   insertDurableDoc(db, owner, gen, {
     id: durableId, revision: row.revision, content: row.content, contentOriginal: row.content_original,
     authority: row.authority, scope: row.applicability_scope, classification: row.classification, evidence: row.evidence,
-    keywords: row.keywords ?? "",
+    keywords: row.keywords ?? "", topic: row.topic,
   });
   // C8: derive step-04 edges in the same single-writer step. No-op when the
   // durable carries no stored graph, preserving any remapped legacy edge

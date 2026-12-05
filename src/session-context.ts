@@ -8,6 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { getMemoryDb } from "./memory-manager.js";
 import { requirePersonalRoute } from "./personal-readiness.js";
 import { isMemoryTestMode } from "./core-composition.js";
+import { loadActiveTrends, loadSessionTone, renderToneLine } from "./personal-emotion.js";
 import type { CoreParts } from "./core-composition.js";
 
 export const SESSION_HISTORY_MIN_PAIRS = 8;
@@ -93,6 +94,21 @@ export function buildSessionStartContext(memory: MemoryManager, userId: string, 
   const dailies = skipDailies ? [] : loadDailySummaries(memDir, 14, opts?.now, ownerFilter);
   const weeklies = skipDailies ? [] : loadConsolidationFiles(join(memDir, "weekly"), ownerFilter);
   const quarterlies = skipDailies ? [] : loadConsolidationFiles(join(memDir, "quarterly"), ownerFilter);
+
+  // #1820 B8/B9: the prior session window is the recent-pair span. Tone and
+  // active topic arcs are deterministic reads, never model calls.
+  let toneLine: string | null = null;
+  let trendLine: string | null = null;
+  if (db && pairs.length > 0) {
+    const windowStart = pairs[0]!.user.timestamp;
+    const lastPair = pairs[pairs.length - 1]!;
+    const windowEnd = lastPair.assistant?.timestamp ?? lastPair.user.timestamp;
+    toneLine = renderToneLine(loadSessionTone(db, userId, windowStart, windowEnd));
+    const trends = loadActiveTrends(db, userId, windowStart, windowEnd, 3);
+    if (trends.length > 0) {
+      trendLine = `[Emotional trends: ${trends.map((trend) => `${trend.topic} ${trend.direction}`).join("; ")}]`;
+    }
+  }
 
   // #1321 freshness changes presentation, not availability (#1776): the
   // newest daily is always part of the floor when one exists in the 14-day
@@ -193,6 +209,13 @@ export function buildSessionStartContext(memory: MemoryManager, userId: string, 
   }
 
   parts.push(`[SESSION START — ${now}]`);
+
+  // Tone/trends are added only while the existing budget still has room;
+  // they never displace the floor pairs or the newest daily.
+  const emotionalLines = [toneLine, trendLine].filter((line): line is string => line !== null);
+  if (emotionalLines.length > 0 && used + emotionalLines.join("\n").length <= budget) {
+    parts.splice(parts.length - 1, 0, emotionalLines.join("\n"));
+  }
 
   const result = parts.join("\n\n");
   return { text: result, stats: { messages: pairBucket.length, dailies: dailyCursor, weeklies: weeklyCursor, quarterlies: quarterlyCursor, usedBytes: used, budget } };

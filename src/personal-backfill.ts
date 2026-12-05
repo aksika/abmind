@@ -14,7 +14,7 @@ import {
   normalizeTopic,
   type DurableMetadata,
 } from "./personal-metadata.js";
-import { fillDurableMetadata } from "./personal-durable.js";
+import { fillDurableMetadata, fillDurableUsage } from "./personal-durable.js";
 
 export const BACKFILL_FIELDS = [
   "emotion_score",
@@ -27,6 +27,12 @@ export const BACKFILL_FIELDS = [
   "created_by",
   "edited_by",
   "edited_at",
+  "recall_count",
+  "last_recalled_at",
+  "recall_timestamps",
+  "cited_count",
+  "rejected_count",
+  "relevance_score",
 ] as const;
 
 export type BackfillField = (typeof BACKFILL_FIELDS)[number];
@@ -58,6 +64,12 @@ interface LiveRow {
   created_by: string | null;
   edited_by: string | null;
   edited_at: number | null;
+  recall_count: number | null;
+  last_recalled_at: number | null;
+  recall_timestamps: string | null;
+  cited_count: number | null;
+  rejected_count: number | null;
+  relevance_score: number | null;
 }
 
 interface ProvenanceRecord {
@@ -94,7 +106,8 @@ function reownedOwner(value: unknown): string | null {
 function liveRows(db: Database.Database): LiveRow[] {
   return db.prepare(
     `SELECT id, user_id, provenance, classification, content, emotion_score, emotion_tags,
-            emotion_context, confidence, importance_flags, topic, keywords, created_by, edited_by, edited_at
+            emotion_context, confidence, importance_flags, topic, keywords, created_by, edited_by, edited_at,
+            recall_count, last_recalled_at, recall_timestamps, cited_count, rejected_count, relevance_score
      FROM long_term_memories ORDER BY id ASC`,
   ).all() as LiveRow[];
 }
@@ -151,6 +164,12 @@ function legacyField(legacy: Record<string, unknown>, field: BackfillField): unk
     case "created_by": return legacy["created_by"];
     case "edited_by": return legacy["edited_by"];
     case "edited_at": return legacy["edited_at"];
+    case "recall_count": return legacy["recall_count"];
+    case "last_recalled_at": return legacy["last_recalled_at"];
+    case "recall_timestamps": return legacy["recall_timestamps"];
+    case "cited_count": return legacy["cited_count"];
+    case "rejected_count": return legacy["rejected_count"];
+    case "relevance_score": return legacy["relevance_score"];
   }
 }
 
@@ -164,6 +183,36 @@ function hasValue(value: unknown): boolean {
 function liveField(row: LiveRow, field: BackfillField): unknown {
   if (field === "preserved_keyword") return row.keywords;
   return row[field];
+}
+
+const USAGE_FIELDS: ReadonlySet<BackfillField> = new Set([
+  "recall_count", "last_recalled_at", "recall_timestamps",
+  "cited_count", "rejected_count", "relevance_score",
+]);
+
+function parseTimestampList(value: unknown): number[] | null {
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(parsed)) return null;
+  const out = parsed.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  return out.length === 0 ? null : out.slice(-20);
+}
+
+function usageFor(legacy: Record<string, unknown>): Parameters<typeof fillDurableUsage>[1]["usage"] {
+  return {
+    recallCount: asNumber(legacy["recall_count"]),
+    lastRecalledAt: asNumber(legacy["last_recalled_at"]),
+    recallTimestamps: parseTimestampList(legacy["recall_timestamps"]),
+    citedCount: asNumber(legacy["cited_count"]),
+    rejectedCount: asNumber(legacy["rejected_count"]),
+    relevanceScore: asNumber(legacy["relevance_score"]),
+  };
 }
 
 function metadataFor(row: MatchedRow): { metadata: DurableMetadata; origin: { createdBy?: string | null; editedBy?: string | null; editedAt?: number | null } } {
@@ -210,7 +259,7 @@ export function inspectLegacyBackfill(db: Database.Database, source: Database.Da
   for (const row of matched) {
     const sealed = row.live.classification >= 3;
     for (const field of BACKFILL_FIELDS) {
-      if (sealed && (field === "preserved_keyword" || field === "topic" || field === "emotion_context")) {
+      if (sealed && (field === "preserved_keyword" || field === "topic" || field === "emotion_context" || USAGE_FIELDS.has(field))) {
         if (hasValue(legacyField(row.legacy, field))) {
           refused.push({ memoryId: row.live.id, reason: `class-3 row refuses ${field}` });
         }
@@ -264,7 +313,14 @@ export function applyLegacyBackfill(db: Database.Database, source: Database.Data
           metadata,
           origin,
         });
-        if (result.updated) updated++;
+        const usage = row.live.classification >= 3
+          ? { updated: false }
+          : fillDurableUsage(db, {
+              userId: row.live.user_id,
+              memoryId: row.live.id,
+              usage: usageFor(row.legacy),
+            });
+        if (result.updated || usage.updated) updated++;
         else skipped++;
       }
     })();

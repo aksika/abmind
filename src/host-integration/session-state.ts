@@ -25,10 +25,22 @@ export interface PendingCorrection {
   outcome?: string;
 }
 
+/** One durable/episode ref delivered to an execution (#1820). */
+export interface DeliveredRef {
+  readonly layer: "durable" | "episode";
+  readonly recordId: number;
+  /** Current source version at delivery (durable revision). */
+  readonly version: string;
+}
+
 /** One execution's pending summaries and corrections, insertion-ordered. */
 interface PendingExecution {
   summaries: ToolSummary[];
   corrections: PendingCorrection[];
+  /** #1820: delivered refs deduped by layer/id; latest version wins. */
+  delivered: Map<string, DeliveredRef>;
+  /** #1820: usage events already counted in this execution. */
+  usageClaims: Set<string>;
 }
 
 interface SessionRecord {
@@ -125,7 +137,7 @@ export class HostSessionStateStore {
         const oldest = record.executions.keys().next();
         if (!oldest.done) record.executions.delete(oldest.value);
       }
-      execution = { summaries: [], corrections: [] };
+      execution = { summaries: [], corrections: [], delivered: new Map(), usageClaims: new Set() };
       record.executions.set(executionId, execution);
     }
     if (execution.summaries.length >= this.maxSummariesPerExecution) {
@@ -151,7 +163,7 @@ export class HostSessionStateStore {
     if (!execution) return [];
     const summaries = [...execution.summaries];
     execution.summaries = [];
-    if (execution.corrections.length === 0) record.executions.delete(executionId);
+    if (execution.corrections.length === 0 && execution.delivered.size === 0) record.executions.delete(executionId);
     return summaries;
   }
 
@@ -169,7 +181,7 @@ export class HostSessionStateStore {
         const oldest = record.executions.keys().next();
         if (!oldest.done) record.executions.delete(oldest.value);
       }
-      execution = { summaries: [], corrections: [] };
+      execution = { summaries: [], corrections: [], delivered: new Map(), usageClaims: new Set() };
       record.executions.set(executionId, execution);
     }
     if (execution.corrections.length >= this.maxCorrectionsPerExecution) {
@@ -187,8 +199,66 @@ export class HostSessionStateStore {
     if (!execution) return [];
     const corrections = [...execution.corrections];
     execution.corrections = [];
-    if (execution.summaries.length === 0) record.executions.delete(executionId);
+    if (execution.summaries.length === 0 && execution.delivered.size === 0) record.executions.delete(executionId);
     return corrections;
+  }
+
+  /** Remember the final packet's delivered refs for citation checks. Returns
+   *  only refs not already delivered to this execution, so counters are
+   *  written once per execution. */
+  recordDeliveries(identity: ExecutionIdentity, executionId: string, refs: readonly DeliveredRef[]): DeliveredRef[] {
+    if (!executionId || refs.length === 0) return [];
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    let execution = record.executions.get(executionId);
+    if (!execution) {
+      if (record.executions.size >= this.maxExecutionsPerSession) {
+        const oldest = record.executions.keys().next();
+        if (!oldest.done) record.executions.delete(oldest.value);
+      }
+      execution = { summaries: [], corrections: [], delivered: new Map(), usageClaims: new Set() };
+      record.executions.set(executionId, execution);
+    }
+    const fresh: DeliveredRef[] = [];
+    for (const ref of refs.slice(0, 256)) {
+      const key = `${ref.layer}:${ref.recordId}`;
+      if (!execution.delivered.has(key)) fresh.push(ref);
+      // A later delivery of the same source in one execution keeps the
+      // latest version; citation checks revalidate against it at completion.
+      execution.delivered.set(key, ref);
+    }
+    return fresh;
+  }
+
+  /** Copy the execution's delivered refs; never creates state on a read. */
+  listDeliveries(identity: ExecutionIdentity, executionId: string): DeliveredRef[] {
+    const record = this.sessions.get(sessionKey(identity));
+    if (!record) return [];
+    const execution = record.executions.get(executionId);
+    return execution ? [...execution.delivered.values()] : [];
+  }
+
+  /** Claim one usage event. Returns true only for the first claim, making
+   *  completion/reaction replays idempotent within the execution. */
+  claimUsage(identity: ExecutionIdentity, executionId: string, key: string): boolean {
+    const record = this.recordFor(identity);
+    record.lastAccess = this.now();
+    let execution = record.executions.get(executionId);
+    if (!execution) {
+      if (record.executions.size >= this.maxExecutionsPerSession) {
+        const oldest = record.executions.keys().next();
+        if (!oldest.done) record.executions.delete(oldest.value);
+      }
+      execution = { summaries: [], corrections: [], delivered: new Map(), usageClaims: new Set() };
+      record.executions.set(executionId, execution);
+    }
+    if (execution.usageClaims.has(key)) return false;
+    if (execution.usageClaims.size >= 1024) {
+      const oldest = execution.usageClaims.values().next();
+      if (!oldest.done) execution.usageClaims.delete(oldest.value);
+    }
+    execution.usageClaims.add(key);
+    return true;
   }
 
   /** Drop every held summary/correction for one execution without returning them. */

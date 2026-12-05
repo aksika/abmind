@@ -24,6 +24,7 @@ import { isPersonalReady } from "./personal-schema.js";
 import { requirePersonalRoute } from "./personal-readiness.js";
 import { listPersonalPrincipals } from "./personal-exchanges.js";
 import { selectPrunableMessageIds } from "./personal-retention.js";
+import { listForgetCandidates } from "./personal-strength.js";
 
 const TAG = "memory-manager";
 
@@ -294,6 +295,7 @@ export class MemoryManager implements IOperationalMemoryCore {
 
   getStats(userId?: string): {
     totalMessages: number; extractedMemories: number; extractedByType: Record<string, number>;
+    forgetCandidates: number;
     consolidationFiles: { daily: number; weekly: number; quarterly: number };
     dbSizeBytes: number;
     rejectedByScanner: number;
@@ -318,6 +320,8 @@ export class MemoryManager implements IOperationalMemoryCore {
         try { consolidationFiles[tier] = readdirSync(join(this.config.memoryDir, tier)).filter(f => f.endsWith(".md")).length; } catch { /* */ }
       }
 
+      const forgetCandidates = userId ? listForgetCandidates(this.db, userId, 100).length : 0;
+
       let dbSizeBytes = 0;
       try {
         const pageCount = (this.db.pragma("page_count") as Array<{ page_count: number }>)[0]?.page_count ?? 0;
@@ -325,7 +329,7 @@ export class MemoryManager implements IOperationalMemoryCore {
         dbSizeBytes = pageCount * pageSize;
       } catch { /* */ }
 
-      return { totalMessages, extractedMemories, extractedByType, consolidationFiles, dbSizeBytes, rejectedByScanner: this.store?.rejectedByScanner ?? 0 };
+      return { totalMessages, extractedMemories, extractedByType, forgetCandidates, consolidationFiles, dbSizeBytes, rejectedByScanner: this.store?.rejectedByScanner ?? 0 };
     } catch (err) {
       logError(TAG, "Failed to get stats", err);
       return null;

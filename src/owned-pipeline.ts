@@ -23,7 +23,9 @@ import { acquireEmbedPermit } from "./owned-embedding-gate.js";
 import { searchOwnedSummaries } from "./owned-summaries.js";
 import { rawEvidenceSafe } from "./personal-recall.js";
 import { isSuppressedByForget } from "./personal-forget.js";
-import { decodeStringList, renderDurableMetadataPrefix } from "./personal-metadata.js";
+import { decodeStringList, renderDurableMetadataPrefix, normalizeTopic } from "./personal-metadata.js";
+import { durableStrength, strengthRankMultiplier } from "./personal-strength.js";
+import { durableTrend } from "./personal-emotion.js";
 import { ownedRefKey } from "./owned-recall-contract.js";
 import { normalizeGraphEntity } from "./recall-projection-build.js";
 import type { OwnedRecallProfile, OwnedRecallRef, OwnedFilters } from "./owned-recall-contract.js";
@@ -142,6 +144,8 @@ interface StageCandidate {
   ref: OwnedRecallRef;
   /** Match rationale for the final packet. */
   rationale: string;
+  /** #1820 bounded ranking multiplier inside the anchor tier. */
+  learningBoost?: number;
 }
 
 function stopped(req: OwnedPipelineRequest): boolean {
@@ -191,13 +195,17 @@ function docFilterSql(req: OwnedPipelineRequest): { join: string; where: string;
   const conds: string[] = [];
   const params: unknown[] = [];
   const f = req.filters;
-  const needLtm = f.memoryType !== undefined || f.timeStart !== undefined || f.timeEnd !== undefined;
+  const needLtm = f.memoryType !== undefined || f.topic !== undefined || f.timeStart !== undefined || f.timeEnd !== undefined;
   const needStm = f.timeStart !== undefined || f.timeEnd !== undefined;
   if (needLtm) joins.push("LEFT JOIN long_term_memories ltm ON (d.layer = 'durable' AND ltm.id = d.record_id AND ltm.user_id = d.owner)");
   if (needStm) joins.push("LEFT JOIN short_term_memories stm ON (d.layer = 'episode' AND stm.id = d.record_id AND stm.user_id = d.owner)");
   if (f.memoryType !== undefined) {
     conds.push("(d.layer = 'episode' OR ltm.memory_type = ?)");
     params.push(f.memoryType);
+  }
+  if (f.topic !== undefined) {
+    conds.push("(d.layer = 'durable' AND ltm.topic = ?)");
+    params.push(f.topic.trim().toLowerCase());
   }
   if (f.scope !== undefined && f.scope !== "general") {
     conds.push("(d.scope = ? OR d.scope = '{\"scope\":\"general\"}')");
@@ -283,7 +291,7 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
   const setOutcome = (stage: string, status: string, hitCount: number, reason?: string): void => {
     stageOutcomes[stage] = reason ? { status, hitCount, reason } : { status, hitCount };
   };
-  const layers = req.profile === "recall_fast" ? ["durable"] : ["durable", "episode"];
+  const layers = req.profile === "recall_fast" || req.filters.topic !== undefined ? ["durable"] : ["durable", "episode"];
   const terms = anchorTermsOf(req);
   const ceiling = Math.min(req.filters.classificationCeiling ?? 2, 2);
   const filter = docFilterSql(req);
@@ -644,11 +652,61 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
       .map(({ c }) => c);
     omissionReasons.push(`fused-ceiling: kept ${budgets.fusedCeiling} of ${candidates.size} candidates`);
   }
+  // #1820: one bounded read enriches every durable candidate with the usage,
+  // relevance, emotion, importance and topic signals used inside its tier.
+  type LearningStats = {
+    topic: string | null; memory_type: string; confidence: number | null;
+    last_recalled_at: number | null; created_at: number; recall_count: number | null;
+    cited_count: number | null; rejected_count: number | null; relevance_score: number | null;
+    emotion_score: number | null; importance_flags: string | null;
+  };
+  const learningByDoc = new Map<number, LearningStats>();
+  const learningIds = [...new Set(fused
+    .filter((c) => c.kind === "db" && c.layer === "durable" && c.recordId !== undefined)
+    .map((c) => c.recordId as number))];
+  if (learningIds.length > 0) {
+    try {
+      const placeholders = learningIds.map(() => "?").join(",");
+      const rows = req.db.prepare(
+        `SELECT id, topic, memory_type, confidence, last_recalled_at, created_at, recall_count,
+                cited_count, rejected_count, relevance_score, emotion_score, importance_flags
+         FROM long_term_memories WHERE user_id = ? AND id IN (${placeholders})`,
+      ).all(req.owner, ...learningIds) as Array<LearningStats & { id: number }>;
+      for (const row of rows) learningByDoc.set(row.id, row);
+    } catch {
+      // Learning signals unavailable: ranking falls back to lexical fusion.
+    }
+  }
+  /** Bounded multiplier (0.67..1.5) applied inside one anchor tier. */
+  const learningBoost = (c: StageCandidate, stats: LearningStats | undefined, now: number): number => {
+    if (!stats) return 1;
+    let factor = 1;
+    const cited = stats.cited_count ?? 0;
+    const rejected = stats.rejected_count ?? 0;
+    const quality = (cited + 1) / (cited + rejected + 2);
+    factor *= 0.9 + 0.2 * quality;
+    const recalledDays = stats.last_recalled_at === null
+      ? Number.POSITIVE_INFINITY
+      : Math.max(0, (now - stats.last_recalled_at) / 86_400_000);
+    if (Number.isFinite(recalledDays)) factor *= 1 + 0.05 * Math.exp(-recalledDays / 30);
+    const recallBoost = Math.min(3, Math.log2((stats.recall_count ?? 0) + 1));
+    factor *= 1 + 0.02 * recallBoost;
+    factor *= 1 + 0.02 * Math.max(-10, Math.min(10, stats.relevance_score ?? 0));
+    factor *= 1 + getAbmindEnv().recallEmotionBoost * Math.min(5, Math.abs(stats.emotion_score ?? 0));
+    const normalizedTopic = stats.topic?.trim().toLowerCase();
+    if (normalizedTopic && anchorTerms.some((term) => normalizeTopic(term) === normalizedTopic)) factor *= 1.1;
+    const flags = decodeStringList(stats.importance_flags);
+    if (flags.includes("core") || flags.includes("milestone")) factor *= 1.1;
+    factor *= strengthRankMultiplier(stats, now);
+    return Math.max(0.67, Math.min(1.5, factor));
+  };
+  const now = Date.now();
   for (const c of fused) {
     // #1980: projection keywords are retrieval terms, so a keyword-only match
     // counts as anchor support instead of being gated out after trigram lookup.
+    const stats = c.recordId !== undefined ? learningByDoc.get(c.recordId) : undefined;
     const keywords = decodeStringList(c.keywords).join(" ");
-    c.anchorCoverage = coverageOf(`${c.safeText}\n${c.originalText ?? ""}\n${keywords}`, anchorTerms);
+    c.anchorCoverage = coverageOf(`${c.safeText}\n${c.originalText ?? ""}\n${keywords}\n${stats?.topic ?? ""}`, anchorTerms);
     let relevance = 0;
     if (c.ranks.porter !== undefined) relevance += rrfTerm(c.ranks.porter);
     if (c.ranks.trigramEn !== undefined) relevance += rrfTerm(c.ranks.trigramEn);
@@ -659,6 +717,7 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
     if (c.ranks.context !== undefined) relevance += CONTEXT_RANK_WEIGHT * rrfTerm(c.ranks.context);
     if (relevance === 0) relevance = 0.01;
     c.score = relevance;
+    c.learningBoost = learningBoost(c, stats, now);
   }
   const hasSfRank = (c: StageCandidate): boolean =>
     c.ranks.porter !== undefined || c.ranks.trigramEn !== undefined || c.ranks.trigramOrig !== undefined;
@@ -669,6 +728,21 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
     if (ctxOnly && c.anchorCoverage === 1 && c.score < STRONG_FLOOR * CONTEXT_RANK_WEIGHT) {
       c.score = STRONG_FLOOR * CONTEXT_RANK_WEIGHT;
     }
+    if (c.score > 0) c.score *= c.learningBoost ?? 1;
+  }
+  // #1820 B2: the fade gate is part of fast admission only. Normal/full keep
+  // faded durables at a lower rank; nothing is deleted.
+  let fadedOut = 0;
+  if (req.profile === "recall_fast") {
+    for (const c of fused) {
+      if (c.kind !== "db" || c.layer !== "durable" || c.recordId === undefined) continue;
+      const stats = learningByDoc.get(c.recordId);
+      if (stats && durableStrength(stats, now).fadeEligible) {
+        c.score = -1;
+        fadedOut++;
+      }
+    }
+    if (fadedOut > 0) omissionReasons.push(`faded: ${fadedOut} observation(s) below strength 1 omitted from fast recall`);
   }
   // Anchor-support gate: signature-only/fuzzy matches without lexical,
   // semantic, anchored-graph, or accepted-context binding are weaker
@@ -734,14 +808,16 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
   const requiredExtras: StageCandidate[] = [];
   try {
     const provisionalDurables = pass1.filter((c) => c.kind === "db" && c.layer === "durable" && c.recordId !== undefined);
+    const topicSql = req.filters.topic !== undefined ? " AND topic = ?" : "";
+    const topicParams = req.filters.topic !== undefined ? [req.filters.topic.trim().toLowerCase()] : [];
     for (const item of provisionalDurables.slice(0, req.maxItems)) {
       const recordId = item.recordId as number;
       const exceptions = req.db.prepare(
         `SELECT id, revision, content, content_original, authority, applicability_scope, evidence FROM long_term_memories
          WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND id != ?
          AND (valid_to IS NULL OR valid_to > date('now','localtime'))
-         AND json_valid(provenance) AND json_extract(provenance, '$.scopedExceptionOf') = ? LIMIT 4`,
-      ).all(req.owner, recordId, recordId) as Array<{
+         AND json_valid(provenance) AND json_extract(provenance, '$.scopedExceptionOf') = ?${topicSql} LIMIT 4`,
+      ).all(req.owner, recordId, recordId, ...topicParams) as Array<{
         id: number; revision: number; content: string; content_original: string | null;
         authority: string; applicability_scope: string; evidence: string;
       }>;
@@ -768,8 +844,8 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
           `SELECT id, revision, content, content_original, authority, applicability_scope, evidence FROM long_term_memories
            WHERE user_id = ? AND superseded_by_id IS NULL AND classification <= 2 AND encrypted = 0 AND id != ?
            AND (valid_to IS NULL OR valid_to > date('now','localtime'))
-           AND applicability_scope = ? AND authority IN ('user_statement', 'confirmed_decision') LIMIT 4`,
-        ).all(req.owner, recordId, scopeRow.applicability_scope) as Array<{
+           AND applicability_scope = ? AND authority IN ('user_statement', 'confirmed_decision')${topicSql} LIMIT 4`,
+        ).all(req.owner, recordId, scopeRow.applicability_scope, ...topicParams) as Array<{
           id: number; revision: number; content: string; content_original: string | null;
           authority: string; applicability_scope: string; evidence: string;
         }>;
@@ -803,7 +879,7 @@ export async function runOwnedPipeline(req: OwnedPipelineRequest): Promise<Owned
   }
 
   // --- S6: full-only bounded supplementary summaries ---
-  if (req.profile === "recall_full") {
+  if (req.profile === "recall_full" && req.filters.topic === undefined) {
     checkPoint(req);
     if (req.memoryDir === null) {
       setOutcome("S6", "disabled", 0, "no-memory-dir");
@@ -1147,6 +1223,7 @@ async function enrichSelected(
   let groundingUsed = 0;
   const groundingBudget = budgets.groundingExcerpts;
   const withheldNotes = new Set<string>();
+  const trendByTopic = new Map<string, string | null>();
   const quoteFor = (messageId: number, wantExcerpt: string): { text: string; version: string } | null => {
     try {
       const msg = req.db.prepare("SELECT user_id, content, session_id, timestamp FROM messages WHERE id = ?").get(messageId) as
@@ -1281,6 +1358,12 @@ async function enrichSelected(
     // #1980: durable lines carry a plain owner-built metadata prefix. It is
     // part of the excerpt, so renderOwnedText's byte budget counts it.
     if (c.layer === "durable" && src) {
+      const topicKey = src.topic?.trim().toLowerCase() ?? "";
+      let trend: string | null = null;
+      if (topicKey) {
+        if (!trendByTopic.has(topicKey)) trendByTopic.set(topicKey, durableTrend(req.db, req.owner, topicKey));
+        trend = trendByTopic.get(topicKey) ?? null;
+      }
       const prefix = renderDurableMetadataPrefix({
         memory_type: src.memoryType,
         created_at: src.createdAt,
@@ -1289,6 +1372,7 @@ async function enrichSelected(
         confidence: src.confidence,
         importance_flags: src.importanceFlags,
         topic: src.topic,
+        trend,
       });
       if (prefix) excerpt = `${prefix}${excerpt}`;
     }

@@ -213,6 +213,7 @@ export interface AbmindMethodMap {
     input: { userId?: string };
     output: {
       totalMessages: number; extractedMemories: number; extractedByType: Record<string, number>;
+      forgetCandidates: number;
       consolidationFiles: { daily: number; weekly: number; quarterly: number };
       dbSizeBytes: number;
       rejectedByScanner: number;
