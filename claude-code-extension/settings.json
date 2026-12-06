@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "abmind hook-wakeup | grep -vE '^\\[(env|memory-db|memory-manager|ollama-)'",
+            "command": "abmind hook-wakeup",
             "timeout": 10000
           }
         ]

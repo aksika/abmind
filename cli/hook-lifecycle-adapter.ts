@@ -9,6 +9,7 @@ import type { ExecutionIdentity, HostLifecycleOptions } from "../src/host-integr
 import { OWNED_RECALL_CONTRACT, OWNED_PROFILE_BOUNDS } from "../src/owned-recall-contract.js";
 import type { OwnedRecallPacket } from "../src/owned-recall-contract.js";
 import { getMemoryDb } from "../src/memory-manager.js";
+import { CLI_HOOK_HOST } from "../src/abmind-protocol.js";
 
 export interface HookAdapterContext {
   lifecycle?: HostMemoryLifecycle;
@@ -24,6 +25,12 @@ export interface HookRecallOutcome {
   count: number;
   context: string;
   packet: OwnedRecallPacket;
+}
+
+/** #1981 — a host-supplied session/turn pair overrides the legacy key. */
+export interface HookSessionIdentity {
+  readonly conversationId: string;
+  readonly executionId: string;
 }
 
 /**
@@ -53,7 +60,24 @@ async function recallFastCore(
   return { count: packet.items.length, context: packet.text, packet };
 }
 
-export function buildHookAdapterContext(memory: MemoryManager): HookAdapterContext | null {
+function buildIdentity(userId: string, session: HookSessionIdentity): ExecutionIdentity {
+  return {
+    principalId: userId,
+    conversationId: session.conversationId,
+    executionId: session.executionId,
+    // #1981 — `host` is the reserved CLI-hook marker the daemon owner-check
+    // keys on. The primary owner (not the marker) is the automatic writer, so
+    // the existing lifecycle writer allowlist still applies.
+    host: CLI_HOOK_HOST,
+    origin: "interactive",
+    automaticWriteOwner: userId,
+  };
+}
+
+export function buildHookAdapterContext(
+  memory: MemoryManager,
+  override?: HookSessionIdentity,
+): HookAdapterContext | null {
   const db = getMemoryDb(memory);
   if (!db) return null;
 
@@ -62,20 +86,13 @@ export function buildHookAdapterContext(memory: MemoryManager): HookAdapterConte
   try { userId = sleepData.getPrimaryUserId(); }
   catch { return null; }
 
-  const sessionKey = hookSidecarKey();
+  const sessionKey = override?.conversationId ?? hookSidecarKey();
+  const executionKey = override?.executionId ?? sessionKey;
   const format = resolveHookFormat();
-
-  const identity: ExecutionIdentity = {
-    principalId: userId,
-    conversationId: sessionKey,
-    executionId: sessionKey,
-    host: "abmind-cli-hooks",
-    origin: "interactive",
-    automaticWriteOwner: "abmind-cli-hooks",
-  };
+  const identity = buildIdentity(userId, { conversationId: sessionKey, executionId: executionKey });
 
   const options: HostLifecycleOptions = {
-    writerId: "abmind-cli-hooks",
+    writerId: userId,
   };
 
   const lifecycle = new HostMemoryLifecycle(memory, options);
@@ -95,7 +112,7 @@ export function buildHookAdapterContext(memory: MemoryManager): HookAdapterConte
               principal: identity.principalId,
               conversation: identity.conversationId,
               execution: identity.executionId,
-              host: "abmind-cli-hooks",
+              host: CLI_HOOK_HOST,
             },
             rawTurn,
             capacity: { maxItems, maxOutputBytes },
@@ -106,18 +123,15 @@ export function buildHookAdapterContext(memory: MemoryManager): HookAdapterConte
   };
 }
 
-export function buildHookClientContext(client: AbmindClient): HookAdapterContext | null {
-  const sessionKey = hookSidecarKey();
+export function buildHookClientContext(
+  client: AbmindClient,
+  override?: HookSessionIdentity,
+): HookAdapterContext | null {
+  const userId = requirePrimaryUserId();
+  const sessionKey = override?.conversationId ?? hookSidecarKey();
+  const executionKey = override?.executionId ?? sessionKey;
   const format = resolveHookFormat();
-
-  const identity: ExecutionIdentity = {
-    principalId: requirePrimaryUserId(),
-    conversationId: sessionKey,
-    executionId: sessionKey,
-    host: "abmind-cli-hooks",
-    origin: "interactive",
-    automaticWriteOwner: "abmind-cli-hooks",
-  };
+  const identity = buildIdentity(userId, { conversationId: sessionKey, executionId: executionKey });
 
   return {
     client,
@@ -134,7 +148,7 @@ export function buildHookClientContext(client: AbmindClient): HookAdapterContext
               principal: identity.principalId,
               conversation: identity.conversationId,
               execution: identity.executionId,
-              host: "abmind-cli-hooks",
+              host: CLI_HOOK_HOST,
             },
             rawTurn,
             capacity: { maxItems, maxOutputBytes },

@@ -37,6 +37,14 @@ export { ABMIND_VERSION } from "./_version.js";
 export const CAS_WRITE_ENABLED = true;
 export const PRIVATE_MUTATION_CONTRACT = "revision-v1" as const;
 
+// #1981 — reserved host marker and negotiated feature for the daemon-backed
+// CLI lifecycle hooks. The feature names the owner-checked completion contract
+// that also returns the additive rejected count; an older daemon that only
+// checks the writer allowlist must not receive a completion mutation.
+export const CLI_HOOK_HOST = "abmind-cli-hooks" as const;
+export const CLI_HOOK_COMPLETION_FEATURE = "cli_hook_completion_contract" as const;
+export const CLI_HOOK_COMPLETION_CONTRACT = "owner-checked-rejected-v1" as const;
+
 // ── Bounds ──────────────────────────────────────────────────────────────────
 
 export const REQUEST_ID_MAX = 128;

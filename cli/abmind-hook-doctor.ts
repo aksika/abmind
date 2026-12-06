@@ -41,9 +41,10 @@ Shows recent errors, active sidecar files, and environment config.`,
     console.log(`  KIRO_SESSION_ID            = ${process.env.KIRO_SESSION_ID ?? "(unset — using fallback key)"}`);
     console.log("");
 
-    console.log("Active sidecar files:");
+    console.log("Active sidecar files (prompt + tools):");
     try {
-      const files = readdirSync(dir).filter(f => f.startsWith("last-prompt-"));
+      const files = readdirSync(dir).filter(f =>
+        f.startsWith("last-prompt-") || (f.startsWith("tools-") && f.endsWith(".sidecar")));
       if (files.length === 0) {
         console.log("  (none)");
       } else {

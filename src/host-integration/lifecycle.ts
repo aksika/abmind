@@ -617,6 +617,7 @@ export class HostMemoryLifecycle {
         status: "recorded",
         messageIds: [...captured.ids, ...(toolRowId !== null ? [toolRowId] : [])],
         reconciled: captured.reconciled,
+        rejected: captured.rejected,
         executionId,
         ...(author !== undefined ? { author } : {}),
         ...(correctionResults.length > 0 ? { diagnostics: correctionResults } : {}),

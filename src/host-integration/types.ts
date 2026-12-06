@@ -212,6 +212,8 @@ export type CompleteTurnResult =
       messageIds: readonly number[];
       /** Messages already checkpointed for this execution and skipped. */
       reconciled: number;
+      /** #1981: submitted conversation messages the lifecycle refused. */
+      rejected?: number;
       executionId: string;
       author?: TurnAuthor;
       /** #1980: pending-correction discards and apply failures. */

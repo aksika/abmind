@@ -6,8 +6,22 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { abmindHooksDir, hookErrorLogPath, hookSidecarKey, hookSidecarPath } from "./mem-paths.js";
-import { ensureHooksDir, hooksDisabled, logHookError } from "./hook-helpers.js";
+import {
+  abmindHooksDir,
+  hookErrorLogPath,
+  hookSidecarKey,
+  hookSidecarPath,
+  hookTurnPromptSidecarPath,
+  hookTurnSidecarKey,
+  hookTurnToolsSidecarPath,
+} from "./mem-paths.js";
+import {
+  ensureHooksDir,
+  hookCompletionIdempotencyKey,
+  hooksDisabled,
+  logHookError,
+  normalizeWakeupMaxChars,
+} from "./hook-helpers.js";
 
 describe("#344 — hook paths", () => {
   let tmpDir: string;
@@ -53,6 +67,15 @@ describe("#344 — hook paths", () => {
   it("hookSidecarPath combines hooks dir + key", () => {
     process.env.KIRO_SESSION_ID = "xyz";
     expect(hookSidecarPath()).toBe(join(tmpDir, "hooks", "last-prompt-xyz.txt"));
+  });
+
+  it("#1981 turn sidecar keys are filename-safe, stable, and session-scoped", () => {
+    const key = hookTurnSidecarKey("session/with:separators", "turn/with:separators");
+    expect(key).toMatch(/^turn-[0-9a-f]{32}$/);
+    expect(hookTurnSidecarKey("session/with:separators", "turn/with:separators")).toBe(key);
+    expect(hookTurnSidecarKey("other-session", "turn/with:separators")).not.toBe(key);
+    expect(hookTurnPromptSidecarPath("s1", "t1")).toBe(join(tmpDir, "hooks", `last-prompt-${hookTurnSidecarKey("s1", "t1")}.txt`));
+    expect(hookTurnToolsSidecarPath("s1", "t1")).toBe(join(tmpDir, "hooks", `tools-${hookTurnSidecarKey("s1", "t1")}.sidecar`));
   });
 });
 
@@ -135,5 +158,25 @@ describe("#344 — hook helpers", () => {
     expect(hooksDisabled()).toBe(false);
     process.env.ABMIND_HOOKS_DISABLED = "";
     expect(hooksDisabled()).toBe(false);
+  });
+
+  it("#1981 normalizes the wake-up budget to a whole positive number", () => {
+    expect(normalizeWakeupMaxChars(undefined)).toBe(5000);
+    expect(normalizeWakeupMaxChars("")).toBe(5000);
+    expect(normalizeWakeupMaxChars("   ")).toBe(5000);
+    expect(normalizeWakeupMaxChars("nope")).toBe(5000);
+    expect(normalizeWakeupMaxChars("Infinity")).toBe(5000);
+    expect(normalizeWakeupMaxChars("0")).toBe(1);
+    expect(normalizeWakeupMaxChars("-7")).toBe(1);
+    expect(normalizeWakeupMaxChars("60.9")).toBe(60);
+  });
+
+  it("#1981 derives a stable per-turn idempotency key", () => {
+    const key = hookCompletionIdempotencyKey("owner", "session", "turn");
+    expect(key).toMatch(/^cli-hook-[0-9a-f]{64}$/);
+    expect(key.length).toBeLessThanOrEqual(128);
+    expect(hookCompletionIdempotencyKey("owner", "session", "turn")).toBe(key);
+    expect(hookCompletionIdempotencyKey("owner", "session", "other-turn")).not.toBe(key);
+    expect(hookCompletionIdempotencyKey("other-owner", "session", "turn")).not.toBe(key);
   });
 });

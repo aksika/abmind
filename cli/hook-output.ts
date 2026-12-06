@@ -17,16 +17,35 @@ export function resolveHookFormat(): HookFormat {
   return "raw";
 }
 
-export function writeHookOutput(text: string, format: HookFormat): void {
-  if (!text.trim()) return;
+function renderHookOutput(text: string, format: HookFormat): string | null {
+  if (!text.trim()) return null;
   switch (format) {
     case "codex":
-      process.stdout.write(JSON.stringify({ systemMessage: text }));
-      break;
+      return JSON.stringify({ systemMessage: text });
     case "gemini":
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: text } }));
-      break;
+      return JSON.stringify({ hookSpecificOutput: { additionalContext: text } });
     default:
-      process.stdout.write(text);
+      return text;
   }
+}
+
+export function writeHookOutput(text: string, format: HookFormat): void {
+  const payload = renderHookOutput(text, format);
+  if (payload !== null) process.stdout.write(payload);
+}
+
+/**
+ * #1981 — a hook that publishes context must let a piped stdout drain before
+ * the process exits. The callback fires after the chunk is flushed (or reports
+ * EPIPE), unlike the fire-and-forget write used by short exit paths.
+ */
+export async function writeHookOutputDrained(text: string, format: HookFormat): Promise<void> {
+  const payload = renderHookOutput(text, format);
+  if (payload === null) return;
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write(payload, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
 }

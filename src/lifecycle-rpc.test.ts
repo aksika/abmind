@@ -12,7 +12,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { AbmindService, AbmindRequestLedger } from "./abmind-service.js";
 import type { AbmindRequestV1, ServiceCallContext, AbmindMethod } from "./abmind-protocol.js";
-import { ABMIND_PROTOCOL_VERSION } from "./abmind-protocol.js";
+import { ABMIND_PROTOCOL_VERSION, CLI_HOOK_HOST } from "./abmind-protocol.js";
 import type { ExecutionIdentity } from "./host-integration/types.js";
 import { TOOL_EVIDENCE_MARKER } from "./sleep/session-classification.js";
 
@@ -75,14 +75,17 @@ function ownedPacket(text: string): Record<string, unknown> {
 class LifecycleMockManager {
   recorded: RecordedMessage[] = [];
   lastRecallParams: Record<string, unknown> | null = null;
+  rejectAssistant = false;
   private nextId = 1;
 
+  getOwnerSnapshot() { return PRINCIPAL; }
   buildWakeUp() { return "wake-up-context"; }
   async recall(params: Record<string, unknown>) {
     this.lastRecallParams = params;
     return ownedPacket("Hermes uses abmind");
   }
   recordMessage(r: RecordedMessage): number | null {
+    if (this.rejectAssistant && r.role === "assistant") return null;
     this.recorded.push(r);
     const key = `${r.userId}|${r.sessionId}`;
     (this.checkpointRows[key] ??= []).push(r);
@@ -194,11 +197,61 @@ describe("private.lifecycle* RPCs", () => {
       makeContext(),
     );
     expect(res.ok).toBe(true);
-    if (res.ok) expect(res.result).toMatchObject({ status: "recorded" });
+    if (res.ok) expect(res.result).toMatchObject({ status: "recorded", rejected: 0 });
     expect(manager.recorded.map(m => [m.role, m.sessionId])).toEqual([
       ["user", "sess-1"],
       ["assistant", "sess-1"],
     ]);
+  });
+
+  it("#1981 CLI-hook host requires the saved owner snapshot, not just the writer allowlist", async () => {
+    const res = await service.handle(
+      makeRequest("private.lifecycleCompleteTurn", {
+        identity: identity({
+          principalId: "delegated-user",
+          automaticWriteOwner: "delegated-user",
+          host: CLI_HOOK_HOST,
+        }),
+        user: { content: "hello" },
+        assistant: { content: "hi" },
+      }, "key-complete-cli-hook-foreign"),
+      makeContext({ principalId: "delegated-user", allowPrivateDelegation: true }),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.result).toMatchObject({ status: "skipped", reason: "not_owner" });
+    expect(manager.recorded).toEqual([]);
+  });
+
+  it("#1981 CLI-hook owner is captured with the additive rejected count", async () => {
+    const res = await service.handle(
+      makeRequest("private.lifecycleCompleteTurn", {
+        identity: identity({ host: CLI_HOOK_HOST }),
+        user: { content: "hello" },
+        assistant: { content: "hi" },
+      }, "key-complete-cli-hook-owner"),
+      makeContext(),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.result).toMatchObject({ status: "recorded", rejected: 0 });
+    expect(manager.recorded.map(m => [m.role, m.sessionId])).toEqual([
+      ["user", "sess-1"],
+      ["assistant", "sess-1"],
+    ]);
+  });
+
+  it("#1981 records a partial capture with the rejected message count", async () => {
+    manager.rejectAssistant = true;
+    const res = await service.handle(
+      makeRequest("private.lifecycleCompleteTurn", {
+        identity: identity(),
+        user: { content: "hello" },
+        assistant: { content: "hi" },
+      }, "key-complete-partial"),
+      makeContext(),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.result).toMatchObject({ status: "recorded", rejected: 1 });
+    expect(manager.recorded.map(m => m.role)).toEqual(["user"]);
   });
 
   it("completeTurn fails closed when the host names a third-party owner", async () => {

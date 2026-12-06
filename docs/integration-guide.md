@@ -318,7 +318,7 @@ All `ABMIND_HOOK*` vars from the Kiro table apply unchanged — the hook command
 
 abmind ships a Claude Code extension (`claude-code-extension/` in the repo) that mirrors the gemini-cli pattern: lifecycle hooks inject wake-up context on session start, recall on every user prompt, and record the turn on stop. The extension also registers abmind's MCP server and ships a `CLAUDE.md` with the ground-truth rule.
 
-Unlike gemini-cli, Claude Code's hook system works out of the box with no enable flag, injects hook stdout directly into the model context (no structured-output wrapper), and uses `assistant_response` natively (no `jq` rename shim). So Claude Code is the simplest host to wire into.
+Unlike gemini-cli, Claude Code's hook system works out of the box with no enable flag, injects hook stdout directly into the model context (no structured-output wrapper), and uses `last_assistant_message` on Stop natively (no `jq` rename shim). So Claude Code is the simplest host to wire into.
 
 ### Install
 
@@ -364,9 +364,9 @@ No global enable flag to toggle — hooks run whenever a matching event fires.
 |---|---|---|
 | `SessionStart` | `abmind hook-wakeup` | Inject wake-up context on session open |
 | `UserPromptSubmit` | `abmind hook-recall` | Recall + inject `[abmind memory context]` before every user turn |
-| `Stop` | `abmind hook-store` | Record user prompt + model response after each turn |
+| `Stop` | `abmind hook-store` | Record the prompt, `last_assistant_message`, and tools block after each turn |
 
-Stdout from hooks is injected directly into the model's context on exit 0 — no JSON envelope required. The `grep -vE '^\[(env|memory-db|memory-manager|ollama-)'` filter strips abmind's bootstrap log lines until #364 is fixed in `mem-logger.ts`.
+Stdout from hooks is injected directly into the model's context on exit 0 — no JSON envelope required. `hook-wakeup` talks to the running daemon through one typed local client, never opens SQLite, and keeps stdout empty on every failure path. The shipped SessionStart command is therefore the bare hook with no `grep` pipeline. UserPromptSubmit and Stop payloads carry `session_id` plus the host turn id (`prompt_id`); the hooks key the prompt/tools sidecars by that exact pair so concurrent sessions and successive turns cannot overwrite each other. Stop reads the reply from `last_assistant_message`.
 
 **MCP server** — registered via `claude mcp add abmind abmind mcp` (stored in `~/.claude.json`, not in `settings.json`). Exposes `memory_recall`, `memory_store`, `memory_status`, `memory_context` as tools the model can call mid-turn (e.g. to search at higher classification, or do entity-filtered lookups).
 
@@ -395,7 +395,7 @@ To disable just one event, edit `~/.claude/settings.json` and remove that key fr
 |---|---|---|
 | Event names in hooks config | `SessionStart`, `BeforeAgent`, `AfterAgent` | `SessionStart`, `UserPromptSubmit`, `Stop` |
 | Kiro-style names accepted in config? | No — only at runtime input | **Yes** — same names natively |
-| `Stop` / `AfterAgent` field for model reply | `prompt_response` (jq shim needed) | `assistant_response` (matches abmind directly) |
+| `Stop` / `AfterAgent` field for model reply | `prompt_response` (jq shim needed) | `last_assistant_message` (matches abmind directly) |
 | Structured `additionalContext` JSON required? | **Yes** — `hookSpecificOutput.additionalContext` | **No** — stdout injected directly |
 | Global hook enable flag | `tools.enableHooks` in `~/.gemini/settings.json` | None — hooks always run if configured |
 | Records on Ctrl+C / crash | No | No (same gap) |

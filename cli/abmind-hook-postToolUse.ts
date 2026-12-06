@@ -1,29 +1,39 @@
 #!/usr/bin/env node
 /**
- * abmind hook-postToolUse — Kiro CLI postToolUse hook (#634).
+ * abmind hook-postToolUse — tool-use hook for Claude Code, Codex, and Kiro.
  *
  * Captures tool usage summaries into a sidecar file for richer memory.
- * The stop hook reads this sidecar and includes it in the recorded turn.
+ * The Stop hook reads this sidecar and includes it in the recorded turn.
+ * Claude Code and Codex append to the same session+turn pair the recall hook
+ * wrote (#1981); Kiro keeps the legacy session-scoped sidecar.
  * Exit 0 always — never blocks.
  */
 
 import { runCliRaw } from "../src/cli-runner-raw.js";
-import { hooksDisabled, logHookError, readStdinJson, ensureHooksDir } from "../src/hook-helpers.js";
-import { abmindHooksDir, hookSidecarKey } from "../src/mem-paths.js";
-import { join } from "node:path";
-import { appendFileSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import {
+  hooksDisabled,
+  logHookError,
+  readStdinJson,
+  ensureHooksDir,
+  readHookString,
+} from "../src/hook-helpers.js";
+import {
+  hookSidecarKey,
+  hookToolsSidecarPath,
+  hookTurnToolsSidecarPath,
+} from "../src/mem-paths.js";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const MAX_ENTRIES = 50;
 const MAX_LINE = 120;
 
 interface PostToolUsePayload {
   hook_event_name?: string;
+  session_id?: string;
+  prompt_id?: string;
+  turn_id?: string;
   tool_name?: string;
   tool_input?: Record<string, unknown>;
-}
-
-function toolsSidecarPath(): string {
-  return join(abmindHooksDir(), `tools-${hookSidecarKey()}.sidecar`);
 }
 
 function truncate(s: string, max: number): string {
@@ -35,11 +45,13 @@ await runCliRaw(import.meta.url, {
   help: `Usage:
   abmind hook-postToolUse
 
-Kiro CLI postToolUse hook. Captures tool usage into a sidecar file.
-The stop hook includes this in the recorded turn for richer memory.
+Tool-use hook for Claude Code, Codex, and Kiro. Captures tool usage into a
+sidecar file. The Stop hook includes this in the recorded turn for richer
+memory.
 
 Env var: ABMIND_HOOKS_DISABLED=true disables all hooks.`,
   flags: [],
+  errorOutput: "stderr",
   handler: async () => {
     ensureHooksDir();
     if (hooksDisabled()) { process.exit(0); }
@@ -47,6 +59,14 @@ Env var: ABMIND_HOOKS_DISABLED=true disables all hooks.`,
     try {
       const payload = await readStdinJson<PostToolUsePayload>();
       if (!payload?.tool_name) { process.exit(0); }
+
+      const sessionId = readHookString(payload.session_id);
+      const turnId = readHookString(payload.prompt_id) || readHookString(payload.turn_id);
+      const hasHostTurnFields = sessionId !== "" || turnId !== "";
+      if (hasHostTurnFields && (!sessionId || !turnId)) {
+        logHookError("postToolUse:sidecar", "payload is missing session_id or the host turn id; tool sidecar not written");
+        process.exit(0);
+      }
 
       const toolName = payload.tool_name;
       const input = payload.tool_input ?? {};
@@ -70,7 +90,9 @@ Env var: ABMIND_HOOKS_DISABLED=true disables all hooks.`,
       }
 
       if (line) {
-        const sidecar = toolsSidecarPath();
+        const sidecar = sessionId && turnId
+          ? hookTurnToolsSidecarPath(sessionId, turnId)
+          : hookToolsSidecarPath(hookSidecarKey());
         appendFileSync(sidecar, line + "\n", "utf-8");
 
         // Cap at MAX_ENTRIES

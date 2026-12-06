@@ -6,6 +6,7 @@ import type {
 import {
   ABMIND_PROTOCOL_VERSION, METHOD_REGISTRY,
   CAS_WRITE_ENABLED, PRIVATE_MUTATION_CONTRACT, ABMIND_VERSION,
+  CLI_HOOK_COMPLETION_CONTRACT, CLI_HOOK_COMPLETION_FEATURE, CLI_HOOK_HOST,
 } from "./abmind-protocol.js";
 import type { MemoryManager } from "./memory-manager.js";
 import type { OperationalMemoryApi } from "./imemory-system.js";
@@ -84,6 +85,9 @@ function buildFeatureSnapshot(info: ServiceInfo): Record<string, string> {
     lifecycle_observe_window_max: String(OBSERVATION_WINDOW_MAX),
     lifecycle_observe_window_ttl_ms: String(OBSERVATION_WINDOW_TTL_MS),
     personal_recall_contract: "owned-v1",
+    // #1981 — the CLI hook must check this before sending completeTurn; the
+    // daemon owner check and the additive rejected count are the contract.
+    [CLI_HOOK_COMPLETION_FEATURE]: CLI_HOOK_COMPLETION_CONTRACT,
   };
 }
 
@@ -199,6 +203,19 @@ export function dispatchLifecycleCompleteTurn(
   input: CompleteTurnInput,
   onDurableCorrection?: () => void,
 ): AbmindMethodMap["private.lifecycleCompleteTurn"]["output"] {
+  // #1981 — the CLI hooks reuse the lifecycle RPC. The writer allowlist alone
+  // is insufficient: ABMIND_USER_ID and local private delegation can name any
+  // allowlisted principal. A caller on the reserved CLI-hook host must match
+  // the daemon's saved primary-owner snapshot, exactly like modelContext.
+  const cliHookIdentity = (input as {
+    identity?: { principalId?: unknown; host?: unknown };
+  }).identity;
+  if (cliHookIdentity?.host === CLI_HOOK_HOST) {
+    const snapshot = manager.getOwnerSnapshot();
+    if (snapshot === null || cliHookIdentity.principalId !== snapshot) {
+      return { status: "skipped", reason: "not_owner" } as unknown as AbmindMethodMap["private.lifecycleCompleteTurn"]["output"];
+    }
+  }
   const gate = resolveLifecycleWriter(
     (input as { identity?: unknown }).identity,
     lifecycleOwners,

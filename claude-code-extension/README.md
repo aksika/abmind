@@ -13,8 +13,8 @@ Three lifecycle hooks wire abmind into every Claude Code session:
 | Event | Command | Purpose |
 |---|---|---|
 | `SessionStart` | `abmind hook-wakeup` | Inject wake-up brief on session open |
-| `UserPromptSubmit` | `abmind hook-recall` | Recall + inject `[abmind memory context]` before every turn |
-| `Stop` | `abmind hook-store` | Record user prompt + model response after each turn |
+| `UserPromptSubmit` | `abmind hook-recall` | Recall + inject `[abmind memory context]` before every turn; writes the turn's prompt sidecar |
+| `Stop` | `abmind hook-store` | Record `last_assistant_message` plus the turn's tools block after each turn |
 
 Plus the `abmind` MCP server is registered, exposing `memory_recall`, `memory_store`, `memory_status`, `memory_context` as tools the model can call mid-turn.
 
@@ -108,7 +108,8 @@ All `ABMIND_HOOK*` env vars from the Kiro Pattern B / gemini-cli integrations ap
 ## Known limitations
 
 - **No recording on Ctrl+C / crash.** `Stop` only fires on normal turn completion. Inherited gap from abmind's hook model (see #344).
-- **Stdout log leak workaround.** The `grep -vE '^\[(env|memory-db|memory-manager|ollama-)'` filter in `settings.json` strips abmind's boot-log lines that currently leak onto stdout. Will be removed once #364 lands.
+- **No stdout filter is needed.** `hook-wakeup` talks to the running daemon, never opens SQLite, and keeps stdout empty on every failure path. The shipped SessionStart command is the bare hook; a runner-level error goes to stderr instead of emitting JSON on stdout.
+- **Failed turns keep their sidecars.** A missing daemon, foreign owner, partial capture, or lost response preserves the prompt and tools files for `abmind hook-doctor`; a later Stop for the same turn retries the same idempotency key.
 
 ## See also
 
@@ -119,6 +120,5 @@ All `ABMIND_HOOK*` env vars from the Kiro Pattern B / gemini-cli integrations ap
 ## Alpha caveats
 
 1. **End-to-end model test not yet run.** Hooks fire, MCP connects, stdout pipeline produces the right memory — but whether Claude Code actually places that into the model's attention window in a way the model respects is not yet confirmed. Will be validated as soon as an Anthropic API key is available.
-2. **Stdout log leak workaround still in place** (ticket #364). If abmind's boot-log prefixes change, the `grep -vE` filter could let noise through. Monitor `abmind hook-doctor` for anything unexpected.
-3. **No install script yet** (ticket #368). The README's manual steps are defensive but not atomic. If a step fails mid-way, state could be inconsistent — run uninstall manually.
-4. **`Stop` hook does not fire on Ctrl+C / crash.** Cancelled turns are never recorded. Inherited limitation from all abmind hook integrations (#344).
+2. **No install script yet** (ticket #368). The README's manual steps are defensive but not atomic. If a step fails mid-way, state could be inconsistent — run uninstall manually.
+3. **`Stop` hook does not fire on Ctrl+C / crash.** Cancelled turns are never recorded. Inherited limitation from all abmind hook integrations (#344).

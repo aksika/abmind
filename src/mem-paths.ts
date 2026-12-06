@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
+import { stableKeyDigest } from "./stable-key.js";
 
 export function abmindHome(): string {
   const raw = process.env.ABMIND_HOME ?? resolve(homedir(), ".abmind");
@@ -45,5 +46,33 @@ export function hookSidecarKey(): string {
 
 /** Path to the sidecar file holding the most recent user prompt for this session. */
 export function hookSidecarPath(): string {
-  return resolve(abmindHooksDir(), `last-prompt-${hookSidecarKey()}.txt`);
+  return hookPromptSidecarPath(hookSidecarKey());
+}
+
+/** Prompt sidecar path for an explicit sidecar key. */
+export function hookPromptSidecarPath(sidecarKey: string): string {
+  return resolve(abmindHooksDir(), `last-prompt-${sidecarKey}.txt`);
+}
+
+/** Tool-summary sidecar path for an explicit sidecar key. */
+export function hookToolsSidecarPath(sidecarKey: string): string {
+  return resolve(abmindHooksDir(), `tools-${sidecarKey}.sidecar`);
+}
+
+/**
+ * #1981 — per-turn sidecar key for hosts that expose both the conversation
+ * and the host turn id. The filename-safe digest keeps concurrent sessions in
+ * the same working directory apart and never uses a timestamp, so a retry of
+ * the same turn resolves to the same pair.
+ */
+export function hookTurnSidecarKey(sessionId: string, turnId: string): string {
+  return `turn-${stableKeyDigest(["turn", sessionId, turnId], 32)}`;
+}
+
+export function hookTurnPromptSidecarPath(sessionId: string, turnId: string): string {
+  return hookPromptSidecarPath(hookTurnSidecarKey(sessionId, turnId));
+}
+
+export function hookTurnToolsSidecarPath(sessionId: string, turnId: string): string {
+  return hookToolsSidecarPath(hookTurnSidecarKey(sessionId, turnId));
 }

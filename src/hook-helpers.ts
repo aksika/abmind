@@ -9,6 +9,9 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { abmindHooksDir, hookErrorLogPath } from "./mem-paths.js";
+import { stableKeyDigest } from "./stable-key.js";
+
+const DEFAULT_HOOK_WAKEUP_MAX_CHARS = 5000;
 
 /** Append a timestamped entry to the hook error log. Never throws. */
 export function logHookError(hookName: string, err: unknown): void {
@@ -55,4 +58,35 @@ export async function readStdinJson<T = unknown>(): Promise<T | null> {
 export function hooksDisabled(): boolean {
   const v = process.env.ABMIND_HOOKS_DISABLED?.toLowerCase().trim();
   return v === "true" || v === "1" || v === "yes";
+}
+
+/** Trim a host payload string; absent or non-string values become "". */
+export function readHookString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * #1981 — the wake-up body budget keeps the historical normalization: an
+ * unset, empty/whitespace, or non-finite value uses the 5,000-character
+ * default; a finite value becomes a whole number of at least one character.
+ */
+export function normalizeWakeupMaxChars(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_HOOK_WAKEUP_MAX_CHARS;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return DEFAULT_HOOK_WAKEUP_MAX_CHARS;
+  return Math.max(1, Math.floor(value));
+}
+
+/**
+ * #1981 — stable per-turn lifecycle idempotency key. Derived from the
+ * principal, conversation, and host turn id, never a timestamp, so a fresh CLI
+ * retry after a lost response replays the ledger result instead of duplicating
+ * the turn. Fits the protocol's 128-character idempotency-key limit.
+ */
+export function hookCompletionIdempotencyKey(
+  principalId: string,
+  sessionId: string,
+  turnId: string,
+): string {
+  return `cli-hook-${stableKeyDigest(["cli-hook", principalId, sessionId, turnId])}`;
 }
