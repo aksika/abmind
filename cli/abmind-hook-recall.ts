@@ -68,23 +68,21 @@ Env vars:
       const turnId = readHookString(payload?.prompt_id) || readHookString(payload?.turn_id);
       const hasHostTurnFields = sessionId !== "" || turnId !== "";
 
-      let identityOverride: HookSessionIdentity | undefined;
-      if (hasHostTurnFields) {
-        if (!sessionId || !turnId) {
-          logHookError("recall:sidecar", "prompt-submit payload is missing session_id or the host turn id; prompt sidecar not written");
-          process.exit(0);
-        }
-        identityOverride = { conversationId: sessionId, executionId: turnId };
-      }
+      const identityOverride: HookSessionIdentity | undefined = sessionId
+        ? { conversationId: sessionId, executionId: sessionId }
+        : undefined;
 
       // Write the sidecar FIRST so even a recall failure doesn't drop the prompt
       // for the Stop hook. Target hosts use the exact session+turn pair; Kiro and
       // Gemini keep the legacy session-scoped path.
       try {
-        const sidecarPath = identityOverride
-          ? hookTurnPromptSidecarPath(identityOverride.conversationId, identityOverride.executionId)
-          : hookSidecarPath();
-        writeFileSync(sidecarPath, prompt, "utf-8");
+        if (sessionId && turnId) {
+          writeFileSync(hookTurnPromptSidecarPath(sessionId, turnId), prompt, "utf-8");
+        } else if (hasHostTurnFields) {
+          logHookError("recall:sidecar", "prompt-submit payload is missing session_id or the host turn id; prompt sidecar not written");
+        } else {
+          writeFileSync(hookSidecarPath(), prompt, "utf-8");
+        }
       } catch (err) {
         logHookError("recall:sidecar", err);
       }

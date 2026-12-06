@@ -20,6 +20,7 @@ import { AbmindClientError } from "../src/abmind-client.js";
 import { createLocalClient } from "../src/backend-factory.js";
 import type { CompleteTurnResult } from "../src/host-integration/types.js";
 import { requirePrimaryUserId, PrimaryIdentityError } from "../src/user-utils.js";
+import { setStderrPolicy } from "../src/mem-logger.js";
 import {
   hooksDisabled,
   logHookError,
@@ -48,7 +49,6 @@ import {
   CLI_HOOK_HOST,
 } from "../src/abmind-protocol.js";
 import { readFileSync, unlinkSync, existsSync } from "node:fs";
-import { buildHookClientContext } from "./hook-lifecycle-adapter.js";
 
 const STORE_DEADLINE_MS = 3_000;
 
@@ -105,7 +105,7 @@ function handleStoreResult(result: CompleteTurnResult, promptPath: string, tools
         logHookError("store", "daemon recorded the turn without a rejected count; sidecars preserved; match CLI and daemon versions");
         return;
       }
-      if (result.rejected > 0) {
+      if (result.rejected !== 0) {
         logHookError("store",
           `partial capture: ${result.rejected} submitted message(s) rejected, ${result.messageIds.length} recorded; sidecars preserved${diagnosticText(result)}`);
         return;
@@ -116,11 +116,6 @@ function handleStoreResult(result: CompleteTurnResult, promptPath: string, tools
       clearPair(promptPath, toolsPath);
       return;
     case "skipped":
-      if (result.reason === "empty") {
-        // Nothing was submitted; the matched pair is terminal and safe to clear.
-        clearPair(promptPath, toolsPath);
-        return;
-      }
       logHookError("store", `capture skipped: ${result.reason}${diagnosticText(result)}`);
       return;
     case "failed":
@@ -152,6 +147,7 @@ Env var: ABMIND_HOOKS_DISABLED=true disables all hooks.`,
   flags: [],
   errorOutput: "stderr",
   handler: async () => {
+    setStderrPolicy("file");
     ensureHooksDir();
     if (hooksDisabled()) { process.exit(0); }
 
@@ -199,7 +195,12 @@ Env var: ABMIND_HOOKS_DISABLED=true disables all hooks.`,
         logHookError("store", "matching prompt sidecar is empty or unreadable; capture skipped");
         return;
       }
-      const tools = existsSync(toolsPath) ? readSidecar(toolsPath) : undefined;
+      const toolsExist = existsSync(toolsPath);
+      const tools = toolsExist ? readSidecar(toolsPath) : undefined;
+      if (toolsExist && tools === undefined) return;
+      if (hasHostTurnFields && !reply) {
+        logHookError("store", "Stop payload carried no assistant reply; capturing the matched prompt and available tools");
+      }
       const assistantContent = buildAssistantContent(reply, tools);
       if (!userPrompt && !assistantContent) {
         logHookError("store", "Stop payload carried no prompt sidecar or assistant content; capture skipped");
@@ -207,33 +208,33 @@ Env var: ABMIND_HOOKS_DISABLED=true disables all hooks.`,
       }
 
       const principalId = requirePrimaryUserId();
-      const idempotencyKey = hookCompletionIdempotencyKey(principalId, conversationId, executionId);
+      const idempotencyKey = hasHostTurnFields
+        ? hookCompletionIdempotencyKey(principalId, conversationId, executionId)
+        : undefined;
       let client: AbmindClient | undefined;
 
       try {
         const result = await runWithContextDeadline(STORE_DEADLINE_MS, async (deadline) => {
-          const c = await createLocalClient();
+          // A fresh hook retry negotiates again and reuses the turn key.
+          // This attempt must only submit on the socket it negotiated.
+          const c = await createLocalClient(undefined, { reconnect: false });
           if (deadline.expired()) {
             await c.close().catch(() => {});
             throw new ContextDeadlineError(`timed out after ${STORE_DEADLINE_MS}ms waiting for the daemon`);
           }
           client = c;
 
-          // Re-establish the current connection's support before any mutation.
-          const capabilities = await c.negotiate();
-          if (capabilities.features?.[CLI_HOOK_COMPLETION_FEATURE] !== CLI_HOOK_COMPLETION_CONTRACT) {
+          if (c.capabilities?.features?.[CLI_HOOK_COMPLETION_FEATURE] !== CLI_HOOK_COMPLETION_CONTRACT) {
             throw new UnsupportedDaemonError();
           }
 
-          const context = buildHookClientContext(c, { conversationId, executionId });
-          if (!context) throw new Error("primary owner context unavailable");
           return await c.lifecycle.completeTurn({
             identity: {
-              ...context.identity,
               principalId,
               conversationId,
               executionId,
               host: CLI_HOOK_HOST,
+              origin: "interactive",
               automaticWriteOwner: principalId,
             },
             ...(userPrompt ? { user: { content: userPrompt } } : {}),

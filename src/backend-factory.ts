@@ -59,11 +59,14 @@ export function isManager(client: MemoryClient): client is import("./memory-mana
 }
 
 /** Create an AbmindClient backed by LocalTransport to the daemon's Unix socket. */
-export async function createLocalClient(socketPath?: string): Promise<AbmindClient> {
+export async function createLocalClient(
+  socketPath?: string,
+  options?: { reconnect?: boolean },
+): Promise<AbmindClient> {
   const { LocalTransport } = await import("./local-transport.js");
   const { AbmindClient: Client } = await import("./abmind-client.js");
   const socket = socketPath ?? getAbmindEnv().localEndpoint;
-  const transport = new LocalTransport(socket);
+  const transport = new LocalTransport(socket, options?.reconnect);
   const client = new Client(transport);
   try {
     await client.negotiate();

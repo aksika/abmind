@@ -18,6 +18,7 @@ import type { AbmindClient } from "../src/abmind-client.js";
 import { AbmindClientError } from "../src/abmind-client.js";
 import { createLocalClient } from "../src/backend-factory.js";
 import { requirePrimaryUserId, PrimaryIdentityError } from "../src/user-utils.js";
+import { setStderrPolicy } from "../src/mem-logger.js";
 import {
   hooksDisabled,
   logHookError,
@@ -75,6 +76,7 @@ Disable via env var: ABMIND_HOOKS_DISABLED=true`,
   flags: [],
   errorOutput: "stderr",
   handler: async () => {
+    setStderrPolicy("file");
     ensureHooksDir();
     cleanupStaleSidecars();
 

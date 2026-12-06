@@ -216,9 +216,9 @@ describe("daemon-backed hooks (#1981)", () => {
     });
   }
 
-  function runCliInput(input: string, overrides: NodeJS.ProcessEnv = {}): Promise<CliResult> {
+  function runCliInput(input: string, overrides: NodeJS.ProcessEnv = {}, command = "hook-store"): Promise<CliResult> {
     return new Promise((resolveCli) => {
-      const child = spawn("node", [CLI, "hook-store"], { env: childEnv(overrides) });
+      const child = spawn("node", [CLI, command], { env: childEnv(overrides) });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => child.kill("SIGKILL"), 12_000);
@@ -461,7 +461,23 @@ describe("daemon-backed hooks (#1981)", () => {
   });
 
   it("captures a Stop turn with the exact session+turn pair and clears both sidecars", async () => {
-    writePair("sess-ok", "turn-ok", "the user prompt", "bash: ls");
+    const recall = await runCliInput(JSON.stringify({
+      hook_event_name: "UserPromptSubmit",
+      session_id: "sess-ok",
+      prompt_id: "turn-ok",
+      prompt: "the user prompt",
+    }), {}, "hook-recall");
+    expect(recall.status).toBe(0);
+    expect(readFileSync(promptSidecar("sess-ok", "turn-ok"), "utf-8")).toBe("the user prompt");
+    const tool = await runCliInput(JSON.stringify({
+      hook_event_name: "PostToolUse",
+      session_id: "sess-ok",
+      prompt_id: "turn-ok",
+      tool_name: "shell",
+      tool_input: { command: "ls" },
+    }), {}, "hook-postToolUse");
+    expect(tool.status).toBe(0);
+    expect(readFileSync(toolsSidecar("sess-ok", "turn-ok"), "utf-8")).toBe("bash: ls\n");
     const result = await runCliInput(stopPayload("sess-ok", "turn-ok", "the reply"));
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("");
@@ -567,6 +583,51 @@ describe("daemon-backed hooks (#1981)", () => {
     expect(completions).toBe(0);
     expect(existsSync(promptSidecar("sess-old", "turn-old"))).toBe(true);
     expect(errorLog()).toContain("match CLI and daemon versions");
+  });
+
+  it("does not replay a completion on an unnegotiated replacement connection", async () => {
+    const endpoint = join(root, "run", "replacement.sock");
+    let connections = 0;
+    const completionConnections: number[] = [];
+    const fakeDaemon = createServer((socket) => {
+      const connection = ++connections;
+      const frames = createFrameAccumulator();
+      socket.on("data", (chunk: Buffer) => {
+        frames.push(chunk);
+        let frame: ReturnType<typeof frames.readFrame>;
+        while ((frame = frames.readFrame()) !== null) {
+          const request = JSON.parse(frame.payload.toString("utf-8")) as AbmindRequestV1;
+          if (request.method === "private.lifecycleCompleteTurn") {
+            completionConnections.push(connection);
+            socket.destroy();
+            return;
+          }
+          const features: Record<string, string> = connection === 1
+            ? { [CLI_HOOK_COMPLETION_FEATURE]: CLI_HOOK_COMPLETION_CONTRACT }
+            : {};
+          const response = {
+            ok: true,
+            requestId: request.requestId,
+            result: capabilityResponse(["system.negotiate", "private.lifecycleCompleteTurn"], features),
+          };
+          socket.write(encodeFrame(Buffer.from(JSON.stringify(response))));
+        }
+      });
+    });
+    await new Promise<void>((ready) => fakeDaemon.listen(endpoint, ready));
+    try {
+      writePair("sess-reconnect", "turn-reconnect", "prompt", "bash: reconnect");
+      const result = await runCliInput(stopPayload("sess-reconnect", "turn-reconnect", "reply"), {
+        ABMIND_ENDPOINT: endpoint,
+      });
+      expect(result).toEqual({ status: 0, stdout: "", stderr: "" });
+      expect(completionConnections).toEqual([1]);
+      expect(existsSync(promptSidecar("sess-reconnect", "turn-reconnect"))).toBe(true);
+      expect(existsSync(toolsSidecar("sess-reconnect", "turn-reconnect"))).toBe(true);
+      expect(errorLog()).toContain("Daemon connection lost");
+    } finally {
+      await new Promise<void>((closed) => fakeDaemon.close(() => closed()));
+    }
   });
 
   it("preserves sidecars on a rejected or failed lifecycle result", async () => {

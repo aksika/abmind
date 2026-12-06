@@ -59,7 +59,7 @@ export class LocalTransport implements AbmindTransport {
   private closed = false;
   private reconnectAttempts = 0;
 
-  constructor(socketPath: string) {
+  constructor(socketPath: string, private readonly reconnect = true) {
     this.socketPath = socketPath;
   }
 
@@ -161,6 +161,10 @@ export class LocalTransport implements AbmindTransport {
 
     if (this.connectPromise) return this.connectPromise;
 
+    if (!this.reconnect && this.generationSeq > 0) {
+      throw new Error("The original daemon connection was lost");
+    }
+
     this.connectPromise = this.doConnect();
     try {
       await this.connectPromise;
@@ -261,6 +265,10 @@ export class LocalTransport implements AbmindTransport {
           return;
         }
         this.currentGeneration = null;
+        if (!this.reconnect) {
+          this.failPending(undefined, "Daemon connection lost");
+          return;
+        }
         this.scheduleReconnect();
       });
 

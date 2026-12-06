@@ -39,11 +39,11 @@ export function isLogLevel(minLevel: LogLevel): boolean {
 // ── Stderr policy ─────────────────────────────────────────────────────────
 // "standard" (default): every emitted line also goes to stderr — hook, MCP,
 // and CLI hosts surface it. "service": only WARN/ERROR go to stderr; the
-// file still holds everything. The daemon/embedded bootstrap selects
-// "service" (systemd journals duplicate every stderr line; launchd discards
-// it), hook/MCP/CLI hosts keep the default.
+// Daemon and embedded bootstrap use "service" to limit journal duplication.
+// "file" keeps library output off stderr for hooks that report diagnostics
+// through their own error log.
 
-export type StderrPolicy = "standard" | "service";
+export type StderrPolicy = "standard" | "service" | "file";
 
 let stderrPolicy: StderrPolicy = "standard";
 
@@ -129,7 +129,7 @@ function writeToFile(line: string): void {
 function emit(level: string, minLevel: LogLevel, tag: string, msg: string): void {
   if (!shouldLog(minLevel)) return;
   const line = formatLine(level, tag, msg);
-  if (stderrPolicy === "standard" || level === "WARN" || level === "ERROR") {
+  if (stderrPolicy === "standard" || (stderrPolicy === "service" && (level === "WARN" || level === "ERROR"))) {
     console.error(line.trimEnd());
   }
   writeToFile(line);
